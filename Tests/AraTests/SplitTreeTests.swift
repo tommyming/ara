@@ -1,0 +1,160 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import Ara
+
+private struct TestPane: Identifiable, Hashable, Codable, Sendable, AraTitledPane {
+    let id: String
+    var title: String
+
+    init(_ id: String, title: String? = nil) {
+        self.id = id
+        self.title = title ?? id
+    }
+
+    var araTitle: String { title }
+}
+
+@Suite("SplitTree")
+struct SplitTreeTests {
+    @Test("Split in all four directions places panes in expected order and axis")
+    func splitAllDirections() {
+        let a = TestPane("A")
+        let b = TestPane("B")
+
+        let trailing = SplitTree(pane: a).split(paneID: "A", direction: .trailing, newPane: b)
+        #expect(trailing.leaves.map(\.id) == ["A", "B"])
+        if case .split(_, let axis, let ratio, _, _) = trailing.root {
+            #expect(axis == .horizontal)
+            #expect(abs(ratio - 0.5) < 0.0001)
+        } else {
+            Issue.record("Expected split root for trailing")
+        }
+
+        let leading = SplitTree(pane: a).split(paneID: "A", direction: .leading, newPane: b)
+        #expect(leading.leaves.map(\.id) == ["B", "A"])
+
+        let top = SplitTree(pane: a).split(paneID: "A", direction: .top, newPane: b)
+        #expect(top.leaves.map(\.id) == ["B", "A"])
+        if case .split(_, let axis, _, _, _) = top.root {
+            #expect(axis == .vertical)
+        } else {
+            Issue.record("Expected split root for top")
+        }
+
+        let bottom = SplitTree(pane: a).split(paneID: "A", direction: .bottom, newPane: b)
+        #expect(bottom.leaves.map(\.id) == ["A", "B"])
+    }
+
+    @Test("Splitting rejects duplicate pane IDs")
+    func rejectDuplicatePaneID() {
+        let a = TestPane("A")
+        let duplicate = TestPane("A", title: "Duplicate")
+        let tree = SplitTree(pane: a)
+        let result = tree.split(paneID: "A", direction: .trailing, newPane: duplicate)
+        #expect(result == tree)
+        #expect(result.leafCount == 1)
+    }
+
+    @Test("Closing a pane collapses its parent split and promotes its sibling")
+    func closeCollapsesParent() {
+        let tree = SplitTree(pane: TestPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: TestPane("B"))
+            .split(paneID: "B", direction: .bottom, newPane: TestPane("C"))
+
+        #expect(tree.leafCount == 3)
+        let afterCloseB = tree.close(paneID: "B")
+        #expect(afterCloseB.leaves.map(\.id) == ["A", "C"])
+        #expect(afterCloseB.splitIDs.count == 1)
+
+        let afterCloseA = afterCloseB.close(paneID: "A")
+        #expect(afterCloseA.leaves.map(\.id) == ["C"])
+        #expect(afterCloseA.splitIDs.isEmpty)
+
+        let empty = afterCloseA.close(paneID: "C")
+        #expect(empty.isEmpty)
+        #expect(empty.leafCount == 0)
+    }
+
+    @Test("Equalize distributes equal widths across 3 nested horizontal splits")
+    func equalizeThreeColumnStrip() {
+        let s1 = SplitID()
+        let s2 = SplitID()
+        let tree = SplitTree(pane: TestPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: TestPane("B"), ratio: 0.7, splitID: s1)
+            .split(paneID: "B", direction: .trailing, newPane: TestPane("C"), ratio: 0.8, splitID: s2)
+
+        let equalized = tree.equalize()
+        let r1 = equalized.ratio(for: s1) ?? 0
+        let r2 = equalized.ratio(for: s2) ?? 0
+
+        #expect(abs(r1 - (1.0 / 3.0)) < 0.0001)
+        #expect(abs(r2 - 0.5) < 0.0001)
+    }
+
+    @Test("Swap exchanges two leaves while preserving tree structure and ratios")
+    func swapLeaves() {
+        let s1 = SplitID()
+        let tree = SplitTree(pane: TestPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: TestPane("B"), ratio: 0.35, splitID: s1)
+            .split(paneID: "B", direction: .bottom, newPane: TestPane("C"), ratio: 0.65)
+
+        let swapped = tree.swap("A", "C")
+        #expect(swapped.leaves.map(\.id) == ["C", "B", "A"])
+        #expect(abs((swapped.ratio(for: s1) ?? 0) - 0.35) < 0.0001)
+    }
+
+    @Test("Move supports swap, 4-direction split dock, workspace edge dock, and self-drop no-op")
+    func moveOperations() {
+        let tree = SplitTree(pane: TestPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: TestPane("B"))
+            .split(paneID: "B", direction: .bottom, newPane: TestPane("C"))
+
+        // Self-drop is a no-op
+        #expect(tree.move(paneID: "A", to: .split(targetPaneID: "A", direction: .bottom)) == tree)
+        #expect(tree.move(paneID: "A", to: .swap(targetPaneID: "A")) == tree)
+
+        // Swap via move
+        let movedSwap = tree.move(paneID: "A", to: .swap(targetPaneID: "C"))
+        #expect(movedSwap.leaves.map(\.id) == ["C", "B", "A"])
+
+        // Dock A below C
+        let movedSplit = tree.move(paneID: "A", to: .split(targetPaneID: "C", direction: .bottom))
+        #expect(movedSplit.leaves.map(\.id) == ["B", "C", "A"])
+        #expect(movedSplit.splitIDs.count == 2)
+
+        // Dock C full-width across top edge of workspace
+        let movedTopEdge = tree.move(paneID: "C", to: .workspaceEdge(direction: .top), ratio: 0.3)
+        #expect(movedTopEdge.leaves.map(\.id) == ["C", "A", "B"])
+        if case .split(_, let axis, let ratio, let first, _) = movedTopEdge.root {
+            #expect(axis == .vertical)
+            #expect(abs(ratio - 0.3) < 0.0001)
+            #expect(first.leaves.map(\.id) == ["C"])
+        } else {
+            Issue.record("Expected vertical root split for top workspace edge dock")
+        }
+
+        // Dock A full-width across bottom edge of workspace
+        let movedBottomEdge = tree.move(paneID: "A", to: .workspaceEdge(direction: .bottom), ratio: 0.3)
+        #expect(movedBottomEdge.leaves.map(\.id) == ["B", "C", "A"])
+        if case .split(_, let axis, let ratio, _, let second) = movedBottomEdge.root {
+            #expect(axis == .vertical)
+            #expect(abs(ratio - 0.7) < 0.0001)
+            #expect(second.leaves.map(\.id) == ["A"])
+        } else {
+            Issue.record("Expected vertical root split for bottom workspace edge dock")
+        }
+    }
+
+    @Test("Codable round-trip preserves deeply nested split tree exactly")
+    func codableRoundTrip() throws {
+        let tree = SplitTree(pane: TestPane("A", title: "Shell"))
+            .split(paneID: "A", direction: .trailing, newPane: TestPane("B", title: "Logs"), ratio: 0.42)
+            .split(paneID: "B", direction: .bottom, newPane: TestPane("C", title: "Notes"), ratio: 0.61)
+            .split(paneID: "A", direction: .top, newPane: TestPane("D", title: "Top"), ratio: 0.25)
+
+        let data = try JSONEncoder().encode(tree)
+        let decoded = try JSONDecoder().decode(SplitTree<TestPane>.self, from: data)
+        #expect(decoded == tree)
+    }
+}
