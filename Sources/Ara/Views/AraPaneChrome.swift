@@ -11,6 +11,7 @@ public struct AraPaneContext<Pane: Identifiable & Hashable & Sendable> where Pan
     public let canDrag: Bool
     public let paneCount: Int
     public let hasPaneFactory: Bool
+    public let allowedSplitAxes: AraAllowedSplitAxes
     internal let dragActivation: AraPaneDragActivation
 
     private let focusAction: @MainActor () -> Void
@@ -28,6 +29,7 @@ public struct AraPaneContext<Pane: Identifiable & Hashable & Sendable> where Pan
         isBeingDragged: Bool,
         canDrag: Bool,
         paneCount: Int,
+        allowedSplitAxes: AraAllowedSplitAxes = .both,
         dragActivation: AraPaneDragActivation,
         focusAction: @escaping @MainActor () -> Void,
         toggleZoomAction: @escaping @MainActor () -> Void,
@@ -44,6 +46,7 @@ public struct AraPaneContext<Pane: Identifiable & Hashable & Sendable> where Pan
         self.canDrag = canDrag
         self.paneCount = paneCount
         self.hasPaneFactory = splitWithFactoryAction != nil
+        self.allowedSplitAxes = allowedSplitAxes
         self.dragActivation = dragActivation
         self.focusAction = focusAction
         self.toggleZoomAction = toggleZoomAction
@@ -78,6 +81,11 @@ public struct AraPaneContext<Pane: Identifiable & Hashable & Sendable> where Pan
     public func split(_ direction: SplitDirection) {
         splitWithFactoryAction?(direction)
     }
+
+    /// Returns whether splitting along `direction` is currently allowed.
+    public func canSplit(_ direction: SplitDirection) -> Bool {
+        allowedSplitAxes.allows(direction)
+    }
 }
 
 // MARK: - Touch Drag Handle Modifier
@@ -85,35 +93,64 @@ public struct AraPaneContext<Pane: Identifiable & Hashable & Sendable> where Pan
 private struct AraPaneDragHandleModifier<Pane: Identifiable & Hashable & Sendable>: ViewModifier where Pane.ID: Sendable {
     let context: AraPaneContext<Pane>
     @State private var isDraggingLocally = false
+    @GestureState private var isGestureActive = false
 
     func body(content: Content) -> some View {
-        if context.canDrag {
-            switch context.dragActivation {
-            case .immediateOnHandle:
+        Group {
+            if context.canDrag {
+                switch context.dragActivation {
+                case .immediateOnHandle:
+                    content
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(immediateDragGesture)
+                case .longPress(let duration):
+                    content
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(longPressDragGesture(duration: duration))
+                }
+            } else {
                 content
-                    .contentShape(Rectangle())
-                    .highPriorityGesture(immediateDragGesture)
-            case .longPress(let duration):
-                content
-                    .contentShape(Rectangle())
-                    .highPriorityGesture(longPressDragGesture(duration: duration))
             }
-        } else {
-            content
+        }
+        .onChange(of: isGestureActive) { _, active in
+            if !active, isDraggingLocally {
+                isDraggingLocally = false
+                context.onDragEnded(false)
+            }
+        }
+        .onChange(of: context.canDrag) { _, canDrag in
+            if !canDrag, isDraggingLocally {
+                isDraggingLocally = false
+                context.onDragEnded(false)
+            }
+        }
+        .onChange(of: context.isBeingDragged) { _, beingDragged in
+            if !beingDragged, isDraggingLocally {
+                isDraggingLocally = false
+            }
+        }
+        .onDisappear {
+            if isDraggingLocally {
+                isDraggingLocally = false
+                context.onDragEnded(false)
+            }
         }
     }
 
     private var immediateDragGesture: some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named(AraCoordinateSpace.workspace))
+            .updating($isGestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 isDraggingLocally = true
                 context.onDragChanged(value.location)
             }
             .onEnded { value in
                 if isDraggingLocally {
+                    isDraggingLocally = false
                     context.onDragChanged(value.location)
                     context.onDragEnded(true)
-                    isDraggingLocally = false
                 }
             }
     }
@@ -121,6 +158,9 @@ private struct AraPaneDragHandleModifier<Pane: Identifiable & Hashable & Sendabl
     private func longPressDragGesture(duration: TimeInterval) -> some Gesture {
         LongPressGesture(minimumDuration: duration)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(AraCoordinateSpace.workspace)))
+            .updating($isGestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 switch value {
                 case .first(true):
@@ -135,14 +175,15 @@ private struct AraPaneDragHandleModifier<Pane: Identifiable & Hashable & Sendabl
             .onEnded { value in
                 switch value {
                 case .second(true, let drag?):
+                    isDraggingLocally = false
                     context.onDragChanged(drag.location)
                     context.onDragEnded(true)
                 default:
                     if isDraggingLocally {
+                        isDraggingLocally = false
                         context.onDragEnded(false)
                     }
                 }
-                isDraggingLocally = false
             }
     }
 }
@@ -198,18 +239,22 @@ public struct AraDefaultPaneChrome<Pane: Identifiable & Hashable & Sendable>: Vi
             // Compact pane action buttons
             HStack(spacing: 2) {
                 if context.hasPaneFactory {
-                    chromeButton(
-                        systemImage: "rectangle.split.2x1",
-                        accessibilityLabel: "Split Right"
-                    ) {
-                        context.split(.trailing)
+                    if context.allowedSplitAxes.allows(.horizontal) {
+                        chromeButton(
+                            systemImage: "rectangle.split.2x1",
+                            accessibilityLabel: "Split Right"
+                        ) {
+                            context.split(.trailing)
+                        }
                     }
 
-                    chromeButton(
-                        systemImage: "rectangle.split.1x2",
-                        accessibilityLabel: "Split Down"
-                    ) {
-                        context.split(.bottom)
+                    if context.allowedSplitAxes.allows(.vertical) {
+                        chromeButton(
+                            systemImage: "rectangle.split.1x2",
+                            accessibilityLabel: "Split Down"
+                        ) {
+                            context.split(.bottom)
+                        }
                     }
                 }
 

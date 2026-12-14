@@ -28,6 +28,7 @@ public struct UndoHistory<State: Equatable & Sendable>: Sendable {
 
     /// Pushes `previousState` onto the undo stack and clears the redo stack.
     public mutating func record(_ previousState: State) {
+        redoStack.removeAll()
         if undoStack.last == previousState {
             return
         }
@@ -35,7 +36,6 @@ public struct UndoHistory<State: Equatable & Sendable>: Sendable {
         if undoStack.count > limit {
             undoStack.removeFirst(undoStack.count - limit)
         }
-        redoStack.removeAll()
     }
 
     /// Pops the latest undo snapshot, pushing `currentState` onto the redo stack.

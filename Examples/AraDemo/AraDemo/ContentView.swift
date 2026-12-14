@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var controller: AraWorkspaceController<DemoPane>
     @State private var nextPaneIndex: Int = 3
     @State private var overflowPolicy: CompactOverflowPolicy = .proportionalShrink
+    @State private var splitAxisPolicy: AraSplitAxisPolicy = .phoneOrientationAdaptive
     @State private var dragActivation: AraPaneDragActivation = .immediateOnHandle
     @State private var statusBanner: String?
 
@@ -33,7 +34,8 @@ struct ContentView: View {
             hapticsEnabled: true,
             dragAndDropEnabled: true,
             paneDragActivation: dragActivation,
-            unfocusedPaneDimming: 0.04
+            unfocusedPaneDimming: 0.04,
+            splitAxisPolicy: splitAxisPolicy
         )
     }
 
@@ -42,6 +44,7 @@ struct ContentView: View {
             DemoToolbar(
                 controller: controller,
                 overflowPolicy: $overflowPolicy,
+                splitAxisPolicy: $splitAxisPolicy,
                 dragActivation: $dragActivation,
                 onSplit: { direction in
                     withAnimation(configuration.resizeAnimation) {

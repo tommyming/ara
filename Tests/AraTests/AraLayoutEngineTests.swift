@@ -201,4 +201,359 @@ struct AraLayoutEngineTests {
         #expect(AraLayoutEngine.spatialNeighbor(from: "BR", direction: .up, in: layout) == "TR")
         #expect(AraLayoutEngine.spatialNeighbor(from: "BR", direction: .left, in: layout) == "BL")
     }
+
+    @Test("Compact overflow preserves nested absoluteMinimumSpan for every leaf")
+    func compactOverflowPreservesNestedAbsoluteMinimumSpan() {
+        let rootSplitID = SplitID()
+        let tree = SplitTree(pane: LayoutPane("1"))
+            .split(paneID: "1", direction: .trailing, newPane: LayoutPane("2"), splitID: rootSplitID)
+            .split(paneID: "2", direction: .trailing, newPane: LayoutPane("3"))
+            .split(paneID: "3", direction: .trailing, newPane: LayoutPane("4"))
+
+        let config = AraConfiguration(
+            dividerThickness: 4,
+            minimumPaneSize: CGSize(width: 140, height: 100),
+            absoluteMinimumSpan: 44,
+            compactOverflowPolicy: .proportionalShrink
+        )
+
+        let viewport = CGSize(width: 375, height: 667)
+        let layout = AraLayoutEngine.layout(tree: tree, in: viewport, configuration: config)
+        let rootDivider = layout.dividerLayouts[rootSplitID]!
+        #expect(rootDivider.minRatio < rootDivider.maxRatio)
+
+        let draggedTree = tree.setRatio(rootDivider.maxRatio, for: rootSplitID)
+        let draggedLayout = AraLayoutEngine.layout(tree: draggedTree, in: viewport, configuration: config)
+        for (_, frame) in draggedLayout.leafFrames {
+            #expect(frame.width >= 44 - 0.01)
+        }
+    }
+
+    @Test("Tight viewport locks ratio proportionally when hard floors overflow")
+    func tightViewportLocksRatioProportionally() {
+        let twoSplitID = SplitID()
+        let twoTree = SplitTree(pane: LayoutPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: LayoutPane("B"), splitID: twoSplitID)
+
+        let config = AraConfiguration(
+            dividerThickness: 4,
+            minimumPaneSize: CGSize(width: 140, height: 100),
+            absoluteMinimumSpan: 44,
+            compactOverflowPolicy: .proportionalShrink
+        )
+
+        let tightLayout = AraLayoutEngine.layout(tree: twoTree, in: CGSize(width: 64, height: 200), configuration: config)
+        let twoDivider = tightLayout.dividerLayouts[twoSplitID]!
+        #expect(twoDivider.minRatio == 0.5)
+        #expect(twoDivider.maxRatio == 0.5)
+
+        let threeSplitID = SplitID()
+        let threeTree = SplitTree(pane: LayoutPane("1"))
+            .split(paneID: "1", direction: .trailing, newPane: LayoutPane("2"), splitID: threeSplitID)
+            .split(paneID: "2", direction: .trailing, newPane: LayoutPane("3"))
+
+        // availableSpan = 96; firstAbs = 44, secondAbs = 44 + 4 + 44 = 92; total = 136 > 96
+        let threeLayout = AraLayoutEngine.layout(tree: threeTree, in: CGSize(width: 100, height: 200), configuration: config)
+        let threeDivider = threeLayout.dividerLayouts[threeSplitID]!
+        #expect(threeDivider.minRatio == threeDivider.maxRatio)
+        #expect(abs(threeDivider.minRatio - (44.0 / 136.0)) < 0.001)
+    }
+
+    @Test("Divider hit geometry avoids adjacent pane chrome headers and buttons")
+    func dividerHitGeometryAvoidsPaneChrome() {
+        let rootSplitID = SplitID()
+        let leftSplitID = SplitID()
+        let tree = SplitTree(pane: LayoutPane("TL"))
+            .split(paneID: "TL", direction: .trailing, newPane: LayoutPane("TR"), splitID: rootSplitID)
+            .split(paneID: "TL", direction: .bottom, newPane: LayoutPane("BL"), splitID: leftSplitID)
+            .split(paneID: "TR", direction: .bottom, newPane: LayoutPane("BR"))
+
+        let config = AraConfiguration(dividerThickness: 4, dividerHitSlop: 28)
+        let layout = AraLayoutEngine.layout(tree: tree, in: CGSize(width: 800, height: 600), configuration: config)
+
+        let blFrame = layout.leafFrames["BL"]!
+        let leftHorizontalDivider = layout.dividerLayouts[leftSplitID]!
+        let hHit = AraLayoutEngine.dividerHitGeometry(
+            for: leftHorizontalDivider,
+            in: layout,
+            configuration: config,
+            showsChrome: true
+        )
+        #expect(hHit.hitFrame.height >= 28 - 0.01)
+        #expect(hHit.hitFrame.maxY <= blFrame.minY + 2.01)
+
+        let hHitNoChrome = AraLayoutEngine.dividerHitGeometry(
+            for: leftHorizontalDivider,
+            in: layout,
+            configuration: config,
+            showsChrome: false
+        )
+        #expect(abs(hHitNoChrome.hitFrame.midY - leftHorizontalDivider.frame.midY) < 0.001)
+        #expect(hHitNoChrome.narrowBands.isEmpty)
+
+        let tlFrame = layout.leafFrames["TL"]!
+        let rootVerticalDivider = layout.dividerLayouts[rootSplitID]!
+        let vHit = AraLayoutEngine.dividerHitGeometry(
+            for: rootVerticalDivider,
+            in: layout,
+            configuration: config,
+            showsChrome: true
+        )
+        let hitPath = DividerHitShape(geometry: vHit)
+            .path(in: CGRect(origin: .zero, size: vHit.hitFrame.size))
+
+        let tlButtonPoint = CGPoint(
+            x: (rootVerticalDivider.frame.minX - 8) - vHit.hitFrame.minX,
+            y: (tlFrame.minY + 15) - vHit.hitFrame.minY
+        )
+        let blButtonPoint = CGPoint(
+            x: (rootVerticalDivider.frame.minX - 8) - vHit.hitFrame.minX,
+            y: (blFrame.minY + 15) - vHit.hitFrame.minY
+        )
+        let tlBodyPoint = CGPoint(
+            x: (rootVerticalDivider.frame.minX - 10) - vHit.hitFrame.minX,
+            y: (tlFrame.minY + 100) - vHit.hitFrame.minY
+        )
+
+        #expect(!hitPath.contains(tlButtonPoint))
+        #expect(!hitPath.contains(blButtonPoint))
+        #expect(hitPath.contains(tlBodyPoint))
+    }
+
+    @Test("Spatial navigation breaks equal-distance ties deterministically in reading order")
+    func spatialNeighborTieBreakingIsDeterministic() {
+        for i in 0..<10 {
+            let tree = SplitTree(pane: LayoutPane("L\(i)"))
+                .split(paneID: "L\(i)", direction: .trailing, newPane: LayoutPane("T\(i)"))
+                .split(paneID: "T\(i)", direction: .bottom, newPane: LayoutPane("B\(i)"))
+            let layout = AraLayoutEngine.layout(tree: tree, in: CGSize(width: 1000, height: 600))
+            #expect(AraLayoutEngine.spatialNeighbor(from: "L\(i)", direction: .right, in: layout) == "T\(i)")
+        }
+
+        for i in 0..<10 {
+            let tree = SplitTree(pane: LayoutPane("U\(i)"))
+                .split(paneID: "U\(i)", direction: .bottom, newPane: LayoutPane("BL\(i)"))
+                .split(paneID: "BL\(i)", direction: .trailing, newPane: LayoutPane("BR\(i)"))
+            let layout = AraLayoutEngine.layout(tree: tree, in: CGSize(width: 1000, height: 600))
+            #expect(AraLayoutEngine.spatialNeighbor(from: "U\(i)", direction: .down, in: layout) == "BL\(i)")
+        }
+    }
+
+    @Test("Drop target hit-testing over dividers resolves deterministically without flickering nil")
+    func resolveDropTargetOverDividerDoesNotFlickerNil() {
+        let twoTree = SplitTree(pane: LayoutPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: LayoutPane("B"))
+        let config = AraConfiguration(dividerThickness: 4, workspaceEdgeDockInset: 20)
+        let twoLayout = AraLayoutEngine.layout(tree: twoTree, in: CGSize(width: 1000, height: 600), configuration: config)
+
+        let overDivider = AraLayoutEngine.resolveDropTarget(
+            draggedPaneID: "A",
+            at: CGPoint(x: 500, y: 300),
+            in: twoLayout,
+            configuration: config
+        )
+        #expect(overDivider?.target == .split(targetPaneID: "B", direction: .leading))
+
+        for i in 0..<10 {
+            let threeTree = SplitTree(pane: LayoutPane("A\(i)"))
+                .split(paneID: "A\(i)", direction: .trailing, newPane: LayoutPane("B\(i)"))
+                .split(paneID: "B\(i)", direction: .bottom, newPane: LayoutPane("C\(i)"))
+            let threeLayout = AraLayoutEngine.layout(tree: threeTree, in: CGSize(width: 1000, height: 600), configuration: config)
+            let overSubDivider = AraLayoutEngine.resolveDropTarget(
+                draggedPaneID: "A\(i)",
+                at: CGPoint(x: 750, y: 300),
+                in: threeLayout,
+                configuration: config
+            )
+            #expect(overSubDivider?.target == .split(targetPaneID: "B\(i)", direction: .bottom))
+        }
+    }
+
+    @Test("Many splits in tight viewport stay within container bounds")
+    func manySplitsInTightViewportStayWithinBounds() {
+        var hTree = SplitTree(pane: LayoutPane("0"))
+        for i in 1..<20 {
+            hTree = hTree.split(paneID: "\(i - 1)", direction: .trailing, newPane: LayoutPane("\(i)"))
+        }
+        let config = AraConfiguration(dividerThickness: 4, minimumPaneSize: CGSize(width: 100, height: 100), absoluteMinimumSpan: 44)
+        let hLayout = AraLayoutEngine.layout(tree: hTree, in: CGSize(width: 50, height: 200), configuration: config)
+
+        for (_, frame) in hLayout.leafFrames {
+            #expect(frame.minX >= -0.001)
+            #expect(frame.maxX <= 50 + 0.001)
+            #expect(frame.width >= 0)
+            #expect(frame.minY >= -0.001)
+            #expect(frame.maxY <= 200 + 0.001)
+            #expect(frame.height >= 0)
+        }
+        for divider in hLayout.orderedDividers {
+            #expect(divider.frame.minX >= -0.001)
+            #expect(divider.frame.maxX <= 50 + 0.001)
+            #expect(divider.frame.width >= 0)
+            #expect(divider.frame.minY >= -0.001)
+            #expect(divider.frame.maxY <= 200 + 0.001)
+            #expect(divider.frame.height >= 0)
+        }
+
+        var vTree = SplitTree(pane: LayoutPane("0"))
+        for i in 1..<20 {
+            vTree = vTree.split(paneID: "\(i - 1)", direction: .bottom, newPane: LayoutPane("\(i)"))
+        }
+        let vLayout = AraLayoutEngine.layout(tree: vTree, in: CGSize(width: 200, height: 50), configuration: config)
+
+        for (_, frame) in vLayout.leafFrames {
+            #expect(frame.minX >= -0.001)
+            #expect(frame.maxX <= 200 + 0.001)
+            #expect(frame.width >= 0)
+            #expect(frame.minY >= -0.001)
+            #expect(frame.maxY <= 50 + 0.001)
+            #expect(frame.height >= 0)
+        }
+        for divider in vLayout.orderedDividers {
+            #expect(divider.frame.minX >= -0.001)
+            #expect(divider.frame.maxX <= 200 + 0.001)
+            #expect(divider.frame.width >= 0)
+            #expect(divider.frame.minY >= -0.001)
+            #expect(divider.frame.maxY <= 50 + 0.001)
+            #expect(divider.frame.height >= 0)
+        }
+    }
+
+    @Test("Zoomed hidden pane render rect preserves tiled frame under keepAlive")
+    func zoomedHiddenPaneRenderRectPreservesTiledFrame() {
+        let tree = SplitTree(pane: LayoutPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: LayoutPane("B"), ratio: 0.4)
+        let viewport = CGSize(width: 1000, height: 600)
+
+        let unzoomed = AraLayoutEngine.layout(tree: tree, in: viewport)
+        let zoomed = AraLayoutEngine.layout(tree: tree, in: viewport, zoomedPaneID: "A")
+
+        let aRect = AraLayoutEngine.paneRenderRect(for: "A", in: zoomed, hiddenFallbackFrames: unzoomed.leafFrames)
+        let bRect = AraLayoutEngine.paneRenderRect(for: "B", in: zoomed, hiddenFallbackFrames: unzoomed.leafFrames)
+        let bFallbackEmpty = AraLayoutEngine.paneRenderRect(for: "B", in: zoomed)
+
+        #expect(aRect == CGRect(origin: .zero, size: viewport))
+        #expect(bRect == unzoomed.leafFrames["B"])
+        #expect(bFallbackEmpty == CGRect(origin: .zero, size: viewport))
+    }
+
+    @Test("Split axis policy resolves vertical-only on iPhone portrait, horizontal-only on iPhone landscape, and both on iPadOS")
+    func resolveAllowedSplitAxesMatchesDeviceAndOrientationPolicy() {
+        // iPhone portrait -> vertical only
+        #expect(
+            AraLayoutEngine.resolveAllowedSplitAxes(
+                policy: .phoneOrientationAdaptive,
+                isPhone: true,
+                isLandscape: false
+            ) == .verticalOnly
+        )
+        // iPhone landscape -> horizontal only
+        #expect(
+            AraLayoutEngine.resolveAllowedSplitAxes(
+                policy: .phoneOrientationAdaptive,
+                isPhone: true,
+                isLandscape: true
+            ) == .horizontalOnly
+        )
+        // iPadOS (not phone) -> unrestricted in both portrait and landscape
+        #expect(
+            AraLayoutEngine.resolveAllowedSplitAxes(
+                policy: .phoneOrientationAdaptive,
+                isPhone: false,
+                isLandscape: false
+            ) == .both
+        )
+        #expect(
+            AraLayoutEngine.resolveAllowedSplitAxes(
+                policy: .phoneOrientationAdaptive,
+                isPhone: false,
+                isLandscape: true
+            ) == .both
+        )
+        // Explicit overrides
+        #expect(
+            AraLayoutEngine.resolveAllowedSplitAxes(
+                policy: .unrestricted,
+                isPhone: true,
+                isLandscape: false
+            ) == .both
+        )
+        #expect(
+            AraLayoutEngine.resolveAllowedSplitAxes(
+                policy: .horizontalOnly,
+                isPhone: false,
+                isLandscape: false
+            ) == .horizontalOnly
+        )
+        #expect(
+            AraLayoutEngine.resolveAllowedSplitAxes(
+                policy: .verticalOnly,
+                isPhone: false,
+                isLandscape: true
+            ) == .verticalOnly
+        )
+    }
+
+    @Test("Drop target hit-testing filters disallowed edge docks while keeping swap and allowed edges")
+    func dropTargetRespectsAllowedSplitAxes() {
+        let config = AraConfiguration(dividerThickness: 4, dropEdgeZoneFraction: 0.28, workspaceEdgeDockInset: 20)
+
+        // Vertical-only (e.g. iPhone portrait): top/bottom tree
+        let vTree = SplitTree(pane: LayoutPane("A"))
+            .split(paneID: "A", direction: .bottom, newPane: LayoutPane("B"))
+        let vLayout = AraLayoutEngine.layout(tree: vTree, in: CGSize(width: 390, height: 800), configuration: config)
+
+        // Leading edge of B (horizontal) is filtered out -> resolves to swap
+        let leadingOnB = AraLayoutEngine.resolveDropTarget(
+            draggedPaneID: "A",
+            at: CGPoint(x: 30, y: 600),
+            in: vLayout,
+            configuration: config,
+            allowedSplitAxes: .verticalOnly
+        )
+        #expect(leadingOnB?.target == .swap(targetPaneID: "B"))
+
+        // Outer left edge (horizontal) is filtered out; outer bottom edge is allowed
+        let outerBottom = AraLayoutEngine.resolveDropTarget(
+            draggedPaneID: "A",
+            at: CGPoint(x: 10, y: 792),
+            in: vLayout,
+            configuration: config,
+            allowedSplitAxes: .verticalOnly
+        )
+        #expect(outerBottom?.target == .workspaceEdge(direction: .bottom))
+
+        // Bottom edge of B (vertical) is allowed
+        let bottomOnB = AraLayoutEngine.resolveDropTarget(
+            draggedPaneID: "A",
+            at: CGPoint(x: 195, y: 750),
+            in: vLayout,
+            configuration: config,
+            allowedSplitAxes: .verticalOnly
+        )
+        #expect(bottomOnB?.target == .split(targetPaneID: "B", direction: .bottom))
+
+        // Horizontal-only (e.g. iPhone landscape): leading/trailing tree
+        let hTree = SplitTree(pane: LayoutPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: LayoutPane("B"))
+        let hLayout = AraLayoutEngine.layout(tree: hTree, in: CGSize(width: 844, height: 390), configuration: config)
+
+        let topOnB = AraLayoutEngine.resolveDropTarget(
+            draggedPaneID: "A",
+            at: CGPoint(x: 630, y: 30),
+            in: hLayout,
+            configuration: config,
+            allowedSplitAxes: .horizontalOnly
+        )
+        #expect(topOnB?.target == .swap(targetPaneID: "B"))
+
+        let trailingOnB = AraLayoutEngine.resolveDropTarget(
+            draggedPaneID: "A",
+            at: CGPoint(x: 800, y: 195),
+            in: hLayout,
+            configuration: config,
+            allowedSplitAxes: .horizontalOnly
+        )
+        #expect(trailingOnB?.target == .split(targetPaneID: "B", direction: .trailing))
+    }
 }

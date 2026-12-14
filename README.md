@@ -10,7 +10,7 @@ It lets users split, resize, drag-and-drop re-dock, swap, zoom, and navigate pan
 - **State-Preserving Layout**: Renders all leaf panes in a flat `ForEach` positioned by a pure `AraLayoutEngine` — splitting, closing siblings, re-docking, or zooming never destroys existing pane state.
 - **Touch-First Resizing**: Generous invisible touch hit-slop (`dividerHitSlop`), jitter-free workspace-space dragging, magnetic snap points (`25% / 33% / 50% / 67% / 75%`), double-tap to reset to 50/50, and UIKit haptic feedback.
 - **Touch Drag-and-Drop Docking & Swapping**: Drag any pane's chrome header (or attach `.araPaneDragHandle(context)` to custom chrome) to preview and commit 5-zone targeting (Left / Right / Top / Bottom split dock or Center swap) plus full-span outer workspace edge docking.
-- **Universal iPhone & iPad Ergonomics**: Splitting works on every screen size with three configurable `CompactOverflowPolicy` modes: `.proportionalShrink`, `.scrollableCanvas`, and Rex-style `.focusedOnly`.
+- **Universal iPhone & iPad Ergonomics**: Splitting works on every screen size with three configurable `CompactOverflowPolicy` modes: `.proportionalShrink`, `.scrollableCanvas`, and Rex-style `.focusedOnly`, plus `AraSplitAxisPolicy.phoneOrientationAdaptive` (default) which restricts iPhone portrait to vertical splits, iPhone landscape to horizontal splits, and leaves iPadOS unrestricted.
 - **Undo/Redo & Persistence**: Drag-coalesced undo/redo history and `Codable` `WorkspaceSnapshot<Pane>` JSON serialization.
 - **Customizable Chrome, Dividers & Keyboard Shortcuts**: Ships with sleek defaults, full `ViewBuilder` hooks, and optional hardware keyboard shortcuts (`.araKeyboardShortcuts`).
 
@@ -53,7 +53,8 @@ struct WorkspaceScreen: View {
             dividerHitSlop: 28,
             minimumPaneSize: CGSize(width: 120, height: 100),
             compactOverflowPolicy: .proportionalShrink,
-            dragAndDropEnabled: true
+            dragAndDropEnabled: true,
+            splitAxisPolicy: .phoneOrientationAdaptive
         ))
         .araKeyboardShortcuts(
             controller: controller,

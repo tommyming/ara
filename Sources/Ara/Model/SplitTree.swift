@@ -193,6 +193,12 @@ public struct SplitTree<Pane: Identifiable & Hashable & Sendable>: Equatable, Se
         return SplitTree(root: Self.updatingPane(in: root, updatedPane: updatedPane))
     }
 
+    /// Returns a tree with every split node reoriented along `axis`, preserving all split IDs, ratios, and leaf order.
+    public func reoriented(to axis: SplitAxis) -> SplitTree<Pane> {
+        guard let root else { return self }
+        return SplitTree(root: root.reoriented(to: axis))
+    }
+
     // MARK: - Recursive Tree Helpers
 
     private static func clampModelRatio(_ ratio: CGFloat) -> CGFloat {

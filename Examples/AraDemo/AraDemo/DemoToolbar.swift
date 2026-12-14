@@ -13,6 +13,7 @@ enum DemoLayoutPreset: String, CaseIterable, Identifiable {
 struct DemoToolbar: View {
     let controller: AraWorkspaceController<DemoPane>
     @Binding var overflowPolicy: CompactOverflowPolicy
+    @Binding var splitAxisPolicy: AraSplitAxisPolicy
     @Binding var dragActivation: AraPaneDragActivation
     let onSplit: (SplitDirection) -> Void
     let onApplyPreset: (DemoLayoutPreset) -> Void
@@ -23,12 +24,16 @@ struct DemoToolbar: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 // Split actions
-                toolbarButton("Split R", systemImage: "rectangle.split.2x1") {
-                    onSplit(.trailing)
+                if controller.allowedSplitAxes.allows(.horizontal) {
+                    toolbarButton("Split R", systemImage: "rectangle.split.2x1") {
+                        onSplit(.trailing)
+                    }
                 }
 
-                toolbarButton("Split D", systemImage: "rectangle.split.1x2") {
-                    onSplit(.bottom)
+                if controller.allowedSplitAxes.allows(.vertical) {
+                    toolbarButton("Split D", systemImage: "rectangle.split.1x2") {
+                        onSplit(.bottom)
+                    }
                 }
 
                 toolbarButton("Equalize", systemImage: "equal.square") {
@@ -80,6 +85,19 @@ struct DemoToolbar: View {
                             .tag(CompactOverflowPolicy.scrollableCanvas)
                         Label("Compact Focus Mode", systemImage: "rectangle.stack")
                             .tag(CompactOverflowPolicy.focusedOnly)
+                    }
+
+                    Divider()
+
+                    Picker("Split Axis Policy", selection: $splitAxisPolicy) {
+                        Text("Adaptive (iPhone)")
+                            .tag(AraSplitAxisPolicy.phoneOrientationAdaptive)
+                        Text("Unrestricted")
+                            .tag(AraSplitAxisPolicy.unrestricted)
+                        Text("Horizontal Only")
+                            .tag(AraSplitAxisPolicy.horizontalOnly)
+                        Text("Vertical Only")
+                            .tag(AraSplitAxisPolicy.verticalOnly)
                     }
 
                     Divider()

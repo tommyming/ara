@@ -47,3 +47,69 @@ public enum FocusDirection: String, Codable, Hashable, Sendable, CaseIterable {
     case left
     case right
 }
+
+/// Constrains which split axes and directional docks are permitted in a workspace.
+public enum AraAllowedSplitAxes: String, Codable, Hashable, Sendable, CaseIterable {
+    case both
+    case horizontalOnly
+    case verticalOnly
+
+    /// The single permitted `SplitAxis` when restricted, or `nil` when both axes are allowed.
+    public var restrictedAxis: SplitAxis? {
+        switch self {
+        case .both: nil
+        case .horizontalOnly: .horizontal
+        case .verticalOnly: .vertical
+        }
+    }
+
+    /// All split axes permitted by this constraint.
+    public var allowedAxes: [SplitAxis] {
+        switch self {
+        case .both: [.horizontal, .vertical]
+        case .horizontalOnly: [.horizontal]
+        case .verticalOnly: [.vertical]
+        }
+    }
+
+    /// All split directions permitted by this constraint.
+    public var allowedDirections: [SplitDirection] {
+        switch self {
+        case .both: SplitDirection.allCases
+        case .horizontalOnly: [.leading, .trailing]
+        case .verticalOnly: [.top, .bottom]
+        }
+    }
+
+    /// Preferred default split direction for this constraint.
+    public var defaultSplitDirection: SplitDirection {
+        switch self {
+        case .verticalOnly: .bottom
+        case .both, .horizontalOnly: .trailing
+        }
+    }
+
+    /// Returns whether splitting along `axis` is permitted.
+    public func allows(_ axis: SplitAxis) -> Bool {
+        switch self {
+        case .both: true
+        case .horizontalOnly: axis == .horizontal
+        case .verticalOnly: axis == .vertical
+        }
+    }
+
+    /// Returns whether splitting in `direction` is permitted.
+    public func allows(_ direction: SplitDirection) -> Bool {
+        allows(direction.axis)
+    }
+
+    /// Returns whether dropping onto `target` is permitted (center `.swap` is always allowed).
+    public func allows<PaneID: Hashable & Sendable>(_ target: AraDropTarget<PaneID>) -> Bool {
+        switch target {
+        case .swap:
+            true
+        case .split(_, let direction), .workspaceEdge(let direction):
+            allows(direction)
+        }
+    }
+}

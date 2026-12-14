@@ -102,6 +102,23 @@ public indirect enum SplitNode<Pane: Identifiable & Hashable & Sendable>: Equata
             }
         }
     }
+
+    /// Returns a copy of this subtree with every split node oriented along `axis`,
+    /// preserving all split identifiers, ratios, and leaf order.
+    internal func reoriented(to axis: SplitAxis) -> SplitNode<Pane> {
+        switch self {
+        case .leaf:
+            return self
+        case .split(let id, _, let ratio, let first, let second):
+            return .split(
+                id: id,
+                axis: axis,
+                ratio: ratio,
+                first: first.reoriented(to: axis),
+                second: second.reoriented(to: axis)
+            )
+        }
+    }
 }
 
 extension SplitNode: Codable where Pane: Codable {

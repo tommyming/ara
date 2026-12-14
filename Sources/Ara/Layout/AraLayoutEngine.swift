@@ -25,32 +25,89 @@ public struct DropTargetResolution<PaneID: Hashable & Sendable>: Equatable, Send
     }
 }
 
+/// Hit-test geometry for a split divider, avoiding pane chrome headers and buttons.
+internal struct DividerHitGeometry: Equatable, Sendable {
+    let hitFrame: CGRect
+    let visualFrame: CGRect
+    let axis: SplitAxis
+    /// Y-intervals (in `hitFrame`-local coordinates) where a vertical divider narrows to avoid pane chrome.
+    let narrowBands: [ClosedRange<CGFloat>]
+}
+
 /// Pure, stateless geometry solver for `SplitTree` layouts, divider snapping,
 /// drag-and-drop hit-testing, and spatial focus navigation.
 public enum AraLayoutEngine {
+    /// Default split ratio used when docking a pane along an outer workspace edge.
+    internal static let workspaceEdgeDockRatio: CGFloat = 0.34
+
+    /// Resolves which split axes are permitted for the current device idiom and orientation.
+    public static func resolveAllowedSplitAxes(
+        policy: AraSplitAxisPolicy,
+        isPhone: Bool,
+        isLandscape: Bool
+    ) -> AraAllowedSplitAxes {
+        switch policy {
+        case .phoneOrientationAdaptive:
+            guard isPhone else { return .both }
+            return isLandscape ? .horizontalOnly : .verticalOnly
+        case .unrestricted:
+            return .both
+        case .horizontalOnly:
+            return .horizontalOnly
+        case .verticalOnly:
+            return .verticalOnly
+        }
+    }
+
     /// Computes the minimum size required to render `node` while satisfying `configuration.minimumPaneSize`.
     public static func minimumSize<Pane: Identifiable & Hashable & Sendable>(
         of node: SplitNode<Pane>,
         configuration: AraConfiguration = .default
     ) -> CGSize where Pane.ID: Sendable {
+        subtreeMinimumSize(
+            of: node,
+            leafMinimum: configuration.minimumPaneSize,
+            dividerThickness: configuration.dividerThickness
+        )
+    }
+
+    private static func absoluteMinimumSize<Pane: Identifiable & Hashable & Sendable>(
+        of node: SplitNode<Pane>,
+        configuration: AraConfiguration
+    ) -> CGSize where Pane.ID: Sendable {
+        let floorSize = CGSize(
+            width: min(configuration.absoluteMinimumSpan, configuration.minimumPaneSize.width),
+            height: min(configuration.absoluteMinimumSpan, configuration.minimumPaneSize.height)
+        )
+        return subtreeMinimumSize(
+            of: node,
+            leafMinimum: floorSize,
+            dividerThickness: configuration.dividerThickness
+        )
+    }
+
+    private static func subtreeMinimumSize<Pane: Identifiable & Hashable & Sendable>(
+        of node: SplitNode<Pane>,
+        leafMinimum: CGSize,
+        dividerThickness: CGFloat
+    ) -> CGSize where Pane.ID: Sendable {
         switch node {
         case .leaf:
-            return configuration.minimumPaneSize
+            return leafMinimum
 
         case .split(_, let axis, _, let first, let second):
-            let firstMin = minimumSize(of: first, configuration: configuration)
-            let secondMin = minimumSize(of: second, configuration: configuration)
-            let thickness = configuration.dividerThickness
+            let firstMin = subtreeMinimumSize(of: first, leafMinimum: leafMinimum, dividerThickness: dividerThickness)
+            let secondMin = subtreeMinimumSize(of: second, leafMinimum: leafMinimum, dividerThickness: dividerThickness)
             switch axis {
             case .horizontal:
                 return CGSize(
-                    width: firstMin.width + thickness + secondMin.width,
+                    width: firstMin.width + dividerThickness + secondMin.width,
                     height: max(firstMin.height, secondMin.height)
                 )
             case .vertical:
                 return CGSize(
                     width: max(firstMin.width, secondMin.width),
-                    height: firstMin.height + thickness + secondMin.height
+                    height: firstMin.height + dividerThickness + secondMin.height
                 )
             }
         }
@@ -153,7 +210,8 @@ public enum AraLayoutEngine {
         draggedPaneID: PaneID,
         at location: CGPoint,
         in layout: LayoutResult<PaneID>,
-        configuration: AraConfiguration = .default
+        configuration: AraConfiguration = .default,
+        allowedSplitAxes: AraAllowedSplitAxes = .both
     ) -> DropTargetResolution<PaneID>? {
         guard layout.leafFrames.count >= 2 else { return nil }
         let workspaceRect = CGRect(origin: .zero, size: layout.canvasSize)
@@ -172,7 +230,8 @@ public enum AraLayoutEngine {
                 (.trailing, workspaceRect.maxX - location.x),
                 (.top, location.y - workspaceRect.minY),
                 (.bottom, workspaceRect.maxY - location.y),
-            ]
+            ].filter { allowedSplitAxes.allows($0.0) }
+
             if let nearest = edgeDistances.min(by: { $0.1 < $1.1 }), nearest.1 <= inset {
                 let preview = workspaceEdgePreviewRect(for: nearest.0, in: workspaceRect)
                 return DropTargetResolution(
@@ -182,10 +241,13 @@ public enum AraLayoutEngine {
             }
         }
 
-        // 2. Find the sibling leaf pane containing `location`.
-        guard let (targetPaneID, targetRect) = layout.leafFrames.first(where: { key, rect in
-            key != draggedPaneID && rect.contains(location)
-        }) else {
+        // 2. Find the sibling leaf pane containing `location`, or nearest across a divider gap.
+        guard let (targetPaneID, targetRect) = dropTargetLeaf(
+            for: draggedPaneID,
+            at: location,
+            in: layout,
+            dividerThickness: configuration.dividerThickness
+        ) else {
             return nil
         }
 
@@ -196,16 +258,16 @@ public enum AraLayoutEngine {
             )
         }
 
-        // 3. Classify into 4 outer edge split zones (with diagonal corner tie-breaking) or center swap.
-        let relX = (location.x - targetRect.minX) / targetRect.width
-        let relY = (location.y - targetRect.minY) / targetRect.height
+        // 3. Classify into allowed outer edge split zones (with diagonal corner tie-breaking) or center swap.
+        let relX = min(max((location.x - targetRect.minX) / targetRect.width, 0), 1)
+        let relY = min(max((location.y - targetRect.minY) / targetRect.height, 0), 1)
 
         let edgeCandidates: [(SplitDirection, CGFloat)] = [
             (.leading, relX),
             (.trailing, 1 - relX),
             (.top, relY),
             (.bottom, 1 - relY),
-        ]
+        ].filter { allowedSplitAxes.allows($0.0) }
 
         if let closestEdge = edgeCandidates.min(by: { $0.1 < $1.1 }),
            closestEdge.1 <= configuration.dropEdgeZoneFraction {
@@ -231,7 +293,7 @@ public enum AraLayoutEngine {
         guard let origin = layout.leafFrames[paneID] else { return nil }
         let originCenter = CGPoint(x: origin.midX, y: origin.midY)
 
-        var bestCandidate: (id: PaneID, primaryGap: CGFloat, centerDistance: CGFloat)?
+        var bestCandidate: (id: PaneID, rect: CGRect, primaryGap: CGFloat, centerDistance: CGFloat)?
 
         for (candidateID, rect) in layout.leafFrames where candidateID != paneID {
             let primaryGap: CGFloat
@@ -265,16 +327,194 @@ public enum AraLayoutEngine {
             let distance = hypot(dx, dy)
 
             if let currentBest = bestCandidate {
-                if primaryGap < currentBest.primaryGap - 0.5 ||
-                    (abs(primaryGap - currentBest.primaryGap) <= 0.5 && distance < currentBest.centerDistance) {
-                    bestCandidate = (candidateID, primaryGap, distance)
+                let isBetterGap = primaryGap < currentBest.primaryGap - 0.5
+                let isTiedGap = abs(primaryGap - currentBest.primaryGap) <= 0.5
+                let isBetterDistance = distance < currentBest.centerDistance - 0.5
+                let isTiedDistance = abs(distance - currentBest.centerDistance) <= 0.5
+                let isEarlierTie = isEarlierInReadingOrder(rect, currentBest.rect, lhsID: candidateID, rhsID: currentBest.id)
+
+                if isBetterGap || (isTiedGap && (isBetterDistance || (isTiedDistance && isEarlierTie))) {
+                    bestCandidate = (candidateID, rect, primaryGap, distance)
                 }
             } else {
-                bestCandidate = (candidateID, primaryGap, distance)
+                bestCandidate = (candidateID, rect, primaryGap, distance)
             }
         }
 
         return bestCandidate?.id
+    }
+
+    /// Resolves the render frame for a leaf pane, preserving a hidden pane's tiled frame during zoom.
+    internal static func paneRenderRect<PaneID: Hashable & Sendable>(
+        for paneID: PaneID,
+        in layout: LayoutResult<PaneID>,
+        hiddenFallbackFrames: [PaneID: CGRect] = [:]
+    ) -> CGRect {
+        layout.leafFrames[paneID]
+            ?? hiddenFallbackFrames[paneID]
+            ?? CGRect(origin: .zero, size: layout.canvasSize)
+    }
+
+    private static func dropTargetLeaf<PaneID: Hashable & Sendable>(
+        for draggedPaneID: PaneID,
+        at location: CGPoint,
+        in layout: LayoutResult<PaneID>,
+        dividerThickness: CGFloat
+    ) -> (PaneID, CGRect)? {
+        var containingBest: (id: PaneID, rect: CGRect)?
+        for (key, rect) in layout.leafFrames where key != draggedPaneID && rect.contains(location) {
+            if let current = containingBest {
+                if isEarlierInReadingOrder(rect, current.rect, lhsID: key, rhsID: current.id) {
+                    containingBest = (key, rect)
+                }
+            } else {
+                containingBest = (key, rect)
+            }
+        }
+        if let containingBest {
+            return (containingBest.id, containingBest.rect)
+        }
+
+        let maxGapDistance = max(dividerThickness, 1) + 1
+        var nearestBest: (id: PaneID, rect: CGRect, distance: CGFloat)?
+        for (key, rect) in layout.leafFrames where key != draggedPaneID {
+            let dx = max(rect.minX - location.x, 0, location.x - rect.maxX)
+            let dy = max(rect.minY - location.y, 0, location.y - rect.maxY)
+            let distance = hypot(dx, dy)
+            guard distance <= maxGapDistance else { continue }
+
+            if let current = nearestBest {
+                let isCloser = distance < current.distance - 0.5
+                let isTied = abs(distance - current.distance) <= 0.5
+                let isEarlierTie = isEarlierInReadingOrder(rect, current.rect, lhsID: key, rhsID: current.id)
+                if isCloser || (isTied && isEarlierTie) {
+                    nearestBest = (key, rect, distance)
+                }
+            } else {
+                nearestBest = (key, rect, distance)
+            }
+        }
+
+        return nearestBest.map { ($0.id, $0.rect) }
+    }
+
+    private static func isEarlierInReadingOrder<PaneID>(
+        _ lhs: CGRect,
+        _ rhs: CGRect,
+        lhsID: PaneID,
+        rhsID: PaneID
+    ) -> Bool {
+        if abs(lhs.minY - rhs.minY) > 0.5 {
+            return lhs.minY < rhs.minY
+        }
+        if abs(lhs.minX - rhs.minX) > 0.5 {
+            return lhs.minX < rhs.minX
+        }
+        return String(describing: lhsID) < String(describing: rhsID)
+    }
+
+    /// Computes divider touch hit-slop bounds and chrome-avoidance narrow bands.
+    internal static func dividerHitGeometry<PaneID: Hashable & Sendable>(
+        for divider: DividerLayout,
+        in layout: LayoutResult<PaneID>,
+        configuration: AraConfiguration,
+        showsChrome: Bool,
+        chromeHeaderHeight: CGFloat = 30
+    ) -> DividerHitGeometry {
+        switch divider.axis {
+        case .vertical:
+            let hitHeight = max(divider.frame.height, configuration.dividerHitSlop)
+            let totalExtra = hitHeight - divider.frame.height
+            guard showsChrome, totalExtra > 0 else {
+                let halfExtra = totalExtra / 2
+                let hitFrame = CGRect(
+                    x: divider.frame.minX,
+                    y: divider.frame.minY - halfExtra,
+                    width: divider.frame.width,
+                    height: hitHeight
+                )
+                return DividerHitGeometry(
+                    hitFrame: hitFrame,
+                    visualFrame: divider.frame,
+                    axis: divider.axis,
+                    narrowBands: []
+                )
+            }
+
+            // Cap downward overhang to 2pt so a horizontal divider never intercepts the lower pane's chrome bar.
+            let maxBelow = min(totalExtra / 2, 2)
+            let desiredAbove = totalExtra - maxBelow
+            let upperLeaves = layout.leafFrames.values.filter { leaf in
+                abs(leaf.maxY - divider.frame.minY) <= 1 &&
+                    min(leaf.maxX, divider.frame.maxX) - max(leaf.minX, divider.frame.minX) > 0
+            }
+            let upperChromeFloor = upperLeaves
+                .map { $0.minY + min(chromeHeaderHeight, $0.height) }
+                .max() ?? divider.containerRect.minY
+            let hitMinY = max(divider.frame.minY - desiredAbove, min(upperChromeFloor, divider.frame.minY))
+            let hitMaxY = divider.frame.maxY + maxBelow
+            let hitFrame = CGRect(
+                x: divider.frame.minX,
+                y: hitMinY,
+                width: divider.frame.width,
+                height: max(hitMaxY - hitMinY, divider.frame.height)
+            )
+            return DividerHitGeometry(
+                hitFrame: hitFrame,
+                visualFrame: divider.frame,
+                axis: divider.axis,
+                narrowBands: []
+            )
+
+        case .horizontal:
+            let hitWidth = max(divider.frame.width, configuration.dividerHitSlop)
+            let halfExtra = (hitWidth - divider.frame.width) / 2
+            let hitFrame = CGRect(
+                x: divider.frame.minX - halfExtra,
+                y: divider.frame.minY,
+                width: hitWidth,
+                height: divider.frame.height
+            )
+            guard showsChrome, halfExtra > 2 else {
+                return DividerHitGeometry(
+                    hitFrame: hitFrame,
+                    visualFrame: divider.frame,
+                    axis: divider.axis,
+                    narrowBands: []
+                )
+            }
+
+            let touchingLeaves = layout.leafFrames.values.filter { leaf in
+                let touchesLeft = abs(leaf.maxX - divider.frame.minX) <= 1
+                let touchesRight = abs(leaf.minX - divider.frame.maxX) <= 1
+                let verticalOverlap = min(leaf.maxY, divider.frame.maxY) - max(leaf.minY, divider.frame.minY)
+                return (touchesLeft || touchesRight) && verticalOverlap > 0
+            }
+
+            let rawBands: [ClosedRange<CGFloat>] = touchingLeaves.compactMap { leaf in
+                let headerBottom = leaf.minY + min(chromeHeaderHeight, leaf.height)
+                let start = max(divider.frame.minY, leaf.minY) - hitFrame.minY
+                let end = min(divider.frame.maxY, headerBottom) - hitFrame.minY
+                guard start < end else { return nil }
+                return start...end
+            }
+            let sorted = rawBands.sorted { $0.lowerBound < $1.lowerBound }
+            var merged: [ClosedRange<CGFloat>] = []
+            for band in sorted {
+                if let last = merged.last, band.lowerBound <= last.upperBound {
+                    merged[merged.count - 1] = last.lowerBound...max(last.upperBound, band.upperBound)
+                } else {
+                    merged.append(band)
+                }
+            }
+
+            return DividerHitGeometry(
+                hitFrame: hitFrame,
+                visualFrame: divider.frame,
+                axis: divider.axis,
+                narrowBands: merged
+            )
+        }
     }
 
     // MARK: - Private Recursive Layout Solver
@@ -294,18 +534,25 @@ public enum AraLayoutEngine {
         case .split(let id, let axis, let storedRatio, let first, let second):
             let thickness = configuration.dividerThickness
             let totalSpan = axis == .horizontal ? rect.width : rect.height
-            let availableSpan = max(totalSpan - thickness, 0)
+            let effectiveThickness = min(thickness, max(totalSpan, 0))
+            let availableSpan = max(totalSpan - effectiveThickness, 0)
 
             let firstMinSize = minimumSize(of: first, configuration: configuration)
             let secondMinSize = minimumSize(of: second, configuration: configuration)
             let firstMinSpan = axis == .horizontal ? firstMinSize.width : firstMinSize.height
             let secondMinSpan = axis == .horizontal ? secondMinSize.width : secondMinSize.height
 
+            let firstAbsSize = absoluteMinimumSize(of: first, configuration: configuration)
+            let secondAbsSize = absoluteMinimumSize(of: second, configuration: configuration)
+            let firstAbsSpan = axis == .horizontal ? firstAbsSize.width : firstAbsSize.height
+            let secondAbsSpan = axis == .horizontal ? secondAbsSize.width : secondAbsSize.height
+
             let (minRatio, maxRatio) = ratioBounds(
                 availableSpan: availableSpan,
                 firstMinSpan: firstMinSpan,
                 secondMinSpan: secondMinSpan,
-                absoluteMinimumSpan: configuration.absoluteMinimumSpan
+                firstAbsoluteMinSpan: firstAbsSpan,
+                secondAbsoluteMinSpan: secondAbsSpan
             )
 
             let effectiveRatio = min(max(storedRatio, minRatio), maxRatio)
@@ -319,19 +566,19 @@ public enum AraLayoutEngine {
             switch axis {
             case .horizontal:
                 firstRect = CGRect(x: rect.minX, y: rect.minY, width: firstSpan, height: rect.height)
-                dividerRect = CGRect(x: rect.minX + firstSpan, y: rect.minY, width: thickness, height: rect.height)
+                dividerRect = CGRect(x: rect.minX + firstSpan, y: rect.minY, width: effectiveThickness, height: rect.height)
                 secondRect = CGRect(
-                    x: rect.minX + firstSpan + thickness,
+                    x: rect.minX + firstSpan + effectiveThickness,
                     y: rect.minY,
                     width: secondSpan,
                     height: rect.height
                 )
             case .vertical:
                 firstRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: firstSpan)
-                dividerRect = CGRect(x: rect.minX, y: rect.minY + firstSpan, width: rect.width, height: thickness)
+                dividerRect = CGRect(x: rect.minX, y: rect.minY + firstSpan, width: rect.width, height: effectiveThickness)
                 secondRect = CGRect(
                     x: rect.minX,
-                    y: rect.minY + firstSpan + thickness,
+                    y: rect.minY + firstSpan + effectiveThickness,
                     width: rect.width,
                     height: secondSpan
                 )
@@ -372,7 +619,8 @@ public enum AraLayoutEngine {
         availableSpan: CGFloat,
         firstMinSpan: CGFloat,
         secondMinSpan: CGFloat,
-        absoluteMinimumSpan: CGFloat
+        firstAbsoluteMinSpan: CGFloat,
+        secondAbsoluteMinSpan: CGFloat
     ) -> (minRatio: CGFloat, maxRatio: CGFloat) {
         guard availableSpan > 0 else {
             return (0.5, 0.5)
@@ -389,16 +637,21 @@ public enum AraLayoutEngine {
             return (midpoint, midpoint)
         }
 
-        // Compact overflow (.proportionalShrink): proportionally compress minimums
-        // while keeping a safe drag floor when possible.
-        let proportion = requiredTotal > 0 ? (firstMinSpan / requiredTotal) : 0.5
-        let floorRatio = min(absoluteMinimumSpan / availableSpan, 0.45)
-
-        if floorRatio * 2 <= 0.9 {
-            return (max(0.05, floorRatio), min(0.95, 1 - floorRatio))
+        // Compact overflow (.proportionalShrink): compress preferred minimums down to the subtree's
+        // nested hard floor (`absoluteMinimumSpan` per leaf + dividers) before locking proportionally.
+        let requiredAbsoluteTotal = firstAbsoluteMinSpan + secondAbsoluteMinSpan
+        if availableSpan >= requiredAbsoluteTotal {
+            let minR = min(max(firstAbsoluteMinSpan / availableSpan, 0.05), 0.95)
+            let maxR = min(max(1 - (secondAbsoluteMinSpan / availableSpan), 0.05), 0.95)
+            if minR <= maxR {
+                return (minR, maxR)
+            }
+            let midpoint = (minR + maxR) / 2
+            return (midpoint, midpoint)
         }
 
-        let safeProp = min(max(proportion, 0.1), 0.9)
+        let proportion = requiredAbsoluteTotal > 0 ? (firstAbsoluteMinSpan / requiredAbsoluteTotal) : 0.5
+        let safeProp = min(max(proportion, 0.05), 0.95)
         return (safeProp, safeProp)
     }
 
@@ -436,7 +689,7 @@ public enum AraLayoutEngine {
     }
 
     private static func workspaceEdgePreviewRect(for direction: SplitDirection, in workspaceRect: CGRect) -> CGRect {
-        let stripFraction: CGFloat = 0.34
+        let stripFraction = workspaceEdgeDockRatio
         switch direction {
         case .leading:
             return CGRect(

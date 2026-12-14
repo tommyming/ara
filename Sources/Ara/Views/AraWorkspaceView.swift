@@ -1,5 +1,8 @@
 import CoreGraphics
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Primary SwiftUI split-pane workspace container for iOS, iPadOS, and macOS.
 ///
@@ -13,6 +16,9 @@ public struct AraWorkspaceView<
     DividerContent: View
 >: View where Pane.ID: Sendable {
     @Environment(\.araConfiguration) private var configuration
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
 
     private let controller: AraWorkspaceController<Pane>
     private let showsChrome: Bool
@@ -39,62 +45,138 @@ public struct AraWorkspaceView<
     }
 
     public var body: some View {
-        GeometryReader { proxy in
-            let viewportSize = proxy.size
+        GeometryReader { outerProxy in
+            let resolvedAxes = resolvedAllowedSplitAxes(for: outerProxy.size)
+            let activeTree = resolvedAxes.restrictedAxis.map { controller.tree.reoriented(to: $0) } ?? controller.tree
+            let leaves = activeTree.leaves
             let useFocusedPager = configuration.compactOverflowPolicy == .focusedOnly
                 && !controller.isZoomed
-                && viewportSize.width > 0
-                && viewportSize.width < configuration.compactWidthThreshold
+                && outerProxy.size.width > 0
+                && outerProxy.size.width < configuration.compactWidthThreshold
+            let singlePaneID = controller.zoomedPaneID
+                ?? (useFocusedPager ? (controller.focusedPaneID ?? leaves.first?.id) : nil)
 
-            if useFocusedPager {
-                AraFocusedPagerView(
-                    controller: controller,
-                    configuration: configuration,
-                    showsChrome: showsChrome,
-                    paneFactory: paneFactory,
-                    content: content,
-                    chrome: chrome
-                )
-            } else {
-                let layoutResult = AraLayoutEngine.layout(
-                    tree: controller.tree,
-                    in: viewportSize,
-                    configuration: configuration,
-                    zoomedPaneID: controller.zoomedPaneID
-                )
+            VStack(spacing: 0) {
+                if useFocusedPager, leaves.count > 1 {
+                    AraFocusedPaneSwitcherBar(
+                        leaves: leaves,
+                        activeID: singlePaneID,
+                        resizeAnimation: configuration.resizeAnimation,
+                        onSelect: { paneID in
+                            controller.focus(paneID)
+                        }
+                    )
+                }
 
-                let needsScroll = configuration.compactOverflowPolicy == .scrollableCanvas
-                    && !controller.isZoomed
-                    && (layoutResult.canvasSize.width > viewportSize.width + 0.5
-                        || layoutResult.canvasSize.height > viewportSize.height + 0.5)
+                GeometryReader { canvasProxy in
+                    let viewportSize = canvasProxy.size
+                    let layoutResult = AraLayoutEngine.layout(
+                        tree: activeTree,
+                        in: viewportSize,
+                        configuration: configuration,
+                        zoomedPaneID: singlePaneID
+                    )
+                    let preserveTiledFramesForHidden = controller.isZoomed
+                        && !useFocusedPager
+                        && configuration.hiddenPaneLifecycle == .keepAlive
+                        && leaves.count > 1
+                    let hiddenFallbackFrames: [Pane.ID: CGRect] = preserveTiledFramesForHidden
+                        ? AraLayoutEngine.layout(
+                            tree: activeTree,
+                            in: viewportSize,
+                            configuration: configuration,
+                            zoomedPaneID: nil
+                        ).leafFrames
+                        : [:]
+                    let needsScroll = configuration.compactOverflowPolicy == .scrollableCanvas
+                        && singlePaneID == nil
+                        && (layoutResult.canvasSize.width > viewportSize.width + 0.5
+                            || layoutResult.canvasSize.height > viewportSize.height + 0.5)
 
-                if needsScroll {
+                    // Keep a single ScrollView + tiledCanvas hierarchy so policy or zoom transitions preserve pane @State.
                     ScrollView([.horizontal, .vertical]) {
-                        tiledCanvas(layout: layoutResult)
+                        tiledCanvas(
+                            layout: layoutResult,
+                            leaves: leaves,
+                            allowedSplitAxes: resolvedAxes,
+                            singlePaneID: singlePaneID,
+                            hiddenFallbackFrames: hiddenFallbackFrames
+                        )
                     }
-                } else {
-                    tiledCanvas(layout: layoutResult)
+                    .scrollDisabled(!needsScroll)
+                    .scrollIndicators(needsScroll ? .automatic : .hidden)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .onAppear {
+                controller.setAllowedSplitAxes(resolvedAxes)
+            }
+            .onChange(of: resolvedAxes) { _, newAxes in
+                withAnimation(configuration.resizeAnimation) {
+                    controller.setAllowedSplitAxes(newAxes)
                 }
             }
         }
     }
 
+    private func resolvedAllowedSplitAxes(for viewportSize: CGSize) -> AraAllowedSplitAxes {
+        #if os(iOS)
+        let isPhone = UIDevice.current.userInterfaceIdiom == .phone
+        let isLandscape: Bool = switch verticalSizeClass {
+        case .compact:
+            true
+        case .regular:
+            false
+        default:
+            viewportSize.width > viewportSize.height
+        }
+        #else
+        let isPhone = false
+        let isLandscape = viewportSize.width > viewportSize.height
+        #endif
+        return AraLayoutEngine.resolveAllowedSplitAxes(
+            policy: configuration.splitAxisPolicy,
+            isPhone: isPhone,
+            isLandscape: isLandscape
+        )
+    }
+
     @ViewBuilder
-    private func tiledCanvas(layout: LayoutResult<Pane.ID>) -> some View {
-        let leaves = displayedLeaves
-        let totalPaneCount = controller.paneCount
+    private func tiledCanvas(
+        layout: LayoutResult<Pane.ID>,
+        leaves allLeaves: [Pane],
+        allowedSplitAxes: AraAllowedSplitAxes,
+        singlePaneID: Pane.ID?,
+        hiddenFallbackFrames: [Pane.ID: CGRect]
+    ) -> some View {
+        let leaves = displayedLeaves(from: allLeaves, singlePaneID: singlePaneID)
+        let totalPaneCount = allLeaves.count
         let layoutAnimation = controller.activeDragSplitID == nil ? configuration.resizeAnimation : nil
 
         ZStack(alignment: .topLeading) {
             // 1. Identity-preserving flat ForEach of leaf panes
             ForEach(leaves, id: \.id) { pane in
-                paneItemView(pane: pane, layout: layout, totalPaneCount: totalPaneCount)
+                paneItemView(
+                    pane: pane,
+                    layout: layout,
+                    totalPaneCount: totalPaneCount,
+                    allowedSplitAxes: allowedSplitAxes,
+                    singlePaneID: singlePaneID,
+                    hiddenFallbackFrames: hiddenFallbackFrames
+                )
             }
 
             // 2. Interactive draggable dividers overlay
             ForEach(layout.orderedDividers) { dividerLayout in
+                let hitGeometry = AraLayoutEngine.dividerHitGeometry(
+                    for: dividerLayout,
+                    in: layout,
+                    configuration: configuration,
+                    showsChrome: showsChrome
+                )
                 AraDividerView(
                     layout: dividerLayout,
+                    hitGeometry: hitGeometry,
                     configuration: configuration,
                     isDraggingExternally: controller.activeDragSplitID == dividerLayout.splitID,
                     onBeginDrag: {
@@ -129,19 +211,21 @@ public struct AraWorkspaceView<
         .frame(width: layout.canvasSize.width, height: layout.canvasSize.height, alignment: .topLeading)
         .coordinateSpace(name: AraCoordinateSpace.workspace)
         .animation(layoutAnimation, value: controller.tree)
-        .animation(layoutAnimation, value: controller.zoomedPaneID)
+        .animation(layoutAnimation, value: singlePaneID)
     }
 
     @ViewBuilder
     private func paneItemView(
         pane: Pane,
         layout: LayoutResult<Pane.ID>,
-        totalPaneCount: Int
+        totalPaneCount: Int,
+        allowedSplitAxes: AraAllowedSplitAxes,
+        singlePaneID: Pane.ID?,
+        hiddenFallbackFrames: [Pane.ID: CGRect]
     ) -> some View {
-        let frame = layout.leafFrames[pane.id]
-        let isHiddenByZoom = controller.isZoomed && controller.zoomedPaneID != pane.id
+        let isHiddenBySinglePane = singlePaneID != nil && singlePaneID != pane.id
         let isBeingDragged = controller.activePaneDrag?.draggedPaneID == pane.id
-        let canDrag = configuration.dragAndDropEnabled && totalPaneCount > 1 && !controller.isZoomed
+        let canDrag = configuration.dragAndDropEnabled && totalPaneCount > 1 && singlePaneID == nil
 
         let factoryClosure: (@MainActor (SplitDirection) -> Void)? = paneFactory.map { factory in
             { @MainActor direction in
@@ -158,6 +242,7 @@ public struct AraWorkspaceView<
             isBeingDragged: isBeingDragged,
             canDrag: canDrag,
             paneCount: totalPaneCount,
+            allowedSplitAxes: allowedSplitAxes,
             dragActivation: configuration.paneDragActivation,
             focusAction: {
                 controller.focus(pane.id)
@@ -182,11 +267,15 @@ public struct AraWorkspaceView<
                 handlePaneDragChanged(paneID: pane.id, location: location, layout: layout)
             },
             onDragEnded: { shouldCommit in
-                handlePaneDragEnded(shouldCommit: shouldCommit)
+                handlePaneDragEnded(paneID: pane.id, shouldCommit: shouldCommit)
             }
         )
 
-        let renderRect = frame ?? CGRect(origin: .zero, size: layout.canvasSize)
+        let renderRect = AraLayoutEngine.paneRenderRect(
+            for: pane.id,
+            in: layout,
+            hiddenFallbackFrames: hiddenFallbackFrames
+        )
 
         AraPaneContainer(
             pane: pane,
@@ -198,21 +287,17 @@ public struct AraWorkspaceView<
         )
         .frame(width: max(renderRect.width, 0), height: max(renderRect.height, 0))
         .offset(x: renderRect.minX, y: renderRect.minY)
-        .opacity(isHiddenByZoom ? 0 : 1)
-        .allowsHitTesting(!isHiddenByZoom)
-        .accessibilityHidden(isHiddenByZoom)
-        .zIndex(isHiddenByZoom ? 0 : (isBeingDragged ? 1 : 2))
+        .opacity(isHiddenBySinglePane ? 0 : 1)
+        .allowsHitTesting(!isHiddenBySinglePane)
+        .accessibilityHidden(isHiddenBySinglePane)
+        .zIndex(isHiddenBySinglePane ? 0 : (isBeingDragged ? 1 : 2))
     }
 
-    private var displayedLeaves: [Pane] {
-        let allLeaves = controller.orderedLeaves
-        guard controller.isZoomed, configuration.hiddenPaneLifecycle == .detach else {
+    private func displayedLeaves(from allLeaves: [Pane], singlePaneID: Pane.ID?) -> [Pane] {
+        guard let singlePaneID, configuration.hiddenPaneLifecycle == .detach else {
             return allLeaves
         }
-        guard let zoomedID = controller.zoomedPaneID else {
-            return allLeaves
-        }
-        return allLeaves.filter { $0.id == zoomedID }
+        return allLeaves.filter { $0.id == singlePaneID }
     }
 
     private func handlePaneDragChanged(
@@ -220,6 +305,9 @@ public struct AraWorkspaceView<
         location: CGPoint,
         layout: LayoutResult<Pane.ID>
     ) {
+        if let existing = controller.activePaneDrag, existing.draggedPaneID != paneID {
+            return
+        }
         if controller.activePaneDrag == nil {
             if controller.beginPaneDrag(paneID: paneID, at: location) {
                 AraHaptics.trigger(.dragStart, enabled: configuration.hapticsEnabled)
@@ -236,7 +324,8 @@ public struct AraWorkspaceView<
         }
     }
 
-    private func handlePaneDragEnded(shouldCommit: Bool) {
+    private func handlePaneDragEnded(paneID: Pane.ID, shouldCommit: Bool) {
+        guard controller.activePaneDrag?.draggedPaneID == paneID else { return }
         if shouldCommit {
             let committed = withAnimation(configuration.resizeAnimation) {
                 controller.endPaneDrag()

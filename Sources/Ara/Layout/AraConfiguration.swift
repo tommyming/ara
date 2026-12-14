@@ -22,12 +22,25 @@ public enum HiddenPaneLifecycle: String, Codable, Hashable, Sendable, CaseIterab
     case detach
 }
 
-/// Controls how a touch drag gesture activates on a pane's drag handle.
+/// Controls how touch drags activate on a pane's drag handle.
 public enum AraPaneDragActivation: Equatable, Hashable, Sendable {
     /// Dragging immediately on the pane's drag handle lifts the pane.
     case immediateOnHandle
     /// Requires holding the drag handle for `duration` seconds before lifting the pane.
     case longPress(duration: TimeInterval = 0.22)
+}
+
+/// Controls whether split axes are restricted by device idiom and orientation.
+public enum AraSplitAxisPolicy: String, Codable, Hashable, Sendable, CaseIterable {
+    /// On iPhone, portrait restricts splits to `.vertical` (top/bottom) and landscape restricts
+    /// splits to `.horizontal` (leading/trailing). iPadOS and macOS remain unrestricted.
+    case phoneOrientationAdaptive
+    /// Allows both horizontal and vertical splits on all devices and orientations.
+    case unrestricted
+    /// Restricts all splits and edge docks to horizontal (side-by-side).
+    case horizontalOnly
+    /// Restricts all splits and edge docks to vertical (top-to-bottom).
+    case verticalOnly
 }
 
 /// Layout, gesture, snapping, and visual configuration for an `AraWorkspaceView`.
@@ -65,6 +78,8 @@ public struct AraConfiguration: Equatable, Sendable {
     /// Animation applied to programmatic layout mutations (split, close, equalize, zoom, drop).
     /// Disabled automatically during active interactive divider drags.
     public var resizeAnimation: Animation?
+    /// Policy governing which split axes are permitted across device idioms and orientations.
+    public var splitAxisPolicy: AraSplitAxisPolicy
 
     public init(
         dividerThickness: CGFloat = 4,
@@ -82,7 +97,8 @@ public struct AraConfiguration: Equatable, Sendable {
         dropEdgeZoneFraction: CGFloat = 0.28,
         workspaceEdgeDockInset: CGFloat = 20,
         unfocusedPaneDimming: CGFloat = 0.0,
-        resizeAnimation: Animation? = .spring(response: 0.26, dampingFraction: 0.86)
+        resizeAnimation: Animation? = .spring(response: 0.26, dampingFraction: 0.86),
+        splitAxisPolicy: AraSplitAxisPolicy = .phoneOrientationAdaptive
     ) {
         self.dividerThickness = max(1, dividerThickness)
         self.dividerHitSlop = max(dividerThickness, dividerHitSlop)
@@ -103,6 +119,7 @@ public struct AraConfiguration: Equatable, Sendable {
         self.workspaceEdgeDockInset = max(0, workspaceEdgeDockInset)
         self.unfocusedPaneDimming = min(max(unfocusedPaneDimming, 0), 0.8)
         self.resizeAnimation = resizeAnimation
+        self.splitAxisPolicy = splitAxisPolicy
     }
 
     public static let `default` = AraConfiguration()

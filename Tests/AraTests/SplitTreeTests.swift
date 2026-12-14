@@ -157,4 +157,37 @@ struct SplitTreeTests {
         let decoded = try JSONDecoder().decode(SplitTree<TestPane>.self, from: data)
         #expect(decoded == tree)
     }
+
+    @Test("Reoriented tree updates all split axes while preserving split IDs, ratios, and leaf order")
+    func reorientedChangesAllSplitAxesWhilePreservingIdentityAndRatios() {
+        let s1 = SplitID()
+        let s2 = SplitID()
+        let tree = SplitTree(pane: TestPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: TestPane("B"), ratio: 0.35, splitID: s1)
+            .split(paneID: "B", direction: .bottom, newPane: TestPane("C"), ratio: 0.65, splitID: s2)
+
+        let verticalTree = tree.reoriented(to: .vertical)
+        #expect(verticalTree.leaves.map(\.id) == ["A", "B", "C"])
+        #expect(verticalTree.splitIDs == [s1, s2])
+        #expect(abs((verticalTree.ratio(for: s1) ?? 0) - 0.35) < 0.0001)
+        #expect(abs((verticalTree.ratio(for: s2) ?? 0) - 0.65) < 0.0001)
+        if case .split(_, let rootAxis, _, _, let second) = verticalTree.root,
+           case .split(_, let childAxis, _, _, _) = second {
+            #expect(rootAxis == .vertical)
+            #expect(childAxis == .vertical)
+        } else {
+            Issue.record("Expected nested vertical splits")
+        }
+
+        let horizontalTree = verticalTree.reoriented(to: .horizontal)
+        #expect(horizontalTree.leaves.map(\.id) == ["A", "B", "C"])
+        #expect(horizontalTree.splitIDs == [s1, s2])
+        if case .split(_, let rootAxis, _, _, let second) = horizontalTree.root,
+           case .split(_, let childAxis, _, _, _) = second {
+            #expect(rootAxis == .horizontal)
+            #expect(childAxis == .horizontal)
+        } else {
+            Issue.record("Expected nested horizontal splits")
+        }
+    }
 }

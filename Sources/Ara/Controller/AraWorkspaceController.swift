@@ -20,32 +20,69 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
     public private(set) var activeDragSplitID: SplitID?
     /// Active touch drag-and-drop session when the user is dragging a pane to re-dock or swap.
     public private(set) var activePaneDrag: AraPaneDragSession<Pane.ID>?
+    /// Active split axis constraint (e.g. vertical-only on iPhone portrait, horizontal-only on iPhone landscape).
+    public private(set) var allowedSplitAxes: AraAllowedSplitAxes
 
     private var history: UndoHistory<WorkspaceSnapshot<Pane>>
     private var preDragSnapshot: WorkspaceSnapshot<Pane>?
 
     /// Creates a workspace initialized with a single pane.
-    public init(initialPane: Pane, undoLimit: Int = 50) {
+    public init(
+        initialPane: Pane,
+        undoLimit: Int = 50,
+        allowedSplitAxes: AraAllowedSplitAxes = .both
+    ) {
         self.tree = SplitTree(pane: initialPane)
         self.focusedPaneID = initialPane.id
         self.zoomedPaneID = nil
+        self.allowedSplitAxes = allowedSplitAxes
         self.history = UndoHistory(limit: undoLimit)
     }
 
     /// Creates a workspace from an existing snapshot.
-    public init(snapshot: WorkspaceSnapshot<Pane>, undoLimit: Int = 50) {
-        self.tree = snapshot.tree
+    public init(
+        snapshot: WorkspaceSnapshot<Pane>,
+        undoLimit: Int = 50,
+        allowedSplitAxes: AraAllowedSplitAxes = .both
+    ) {
+        let effectiveTree = allowedSplitAxes.restrictedAxis.map { snapshot.tree.reoriented(to: $0) } ?? snapshot.tree
+        self.tree = effectiveTree
+        self.allowedSplitAxes = allowedSplitAxes
         self.history = UndoHistory(limit: undoLimit)
-        self.focusedPaneID = Self.validatedPaneID(snapshot.focusedPaneID, in: snapshot.tree) ?? snapshot.tree.leaves.first?.id
-        self.zoomedPaneID = Self.validatedPaneID(snapshot.zoomedPaneID, in: snapshot.tree)
+        let normalized = Self.normalizedState(
+            tree: effectiveTree,
+            focusedPaneID: snapshot.focusedPaneID,
+            zoomedPaneID: snapshot.zoomedPaneID
+        )
+        self.focusedPaneID = normalized.focusedPaneID
+        self.zoomedPaneID = normalized.zoomedPaneID
     }
 
     /// Creates an empty workspace.
-    public init(undoLimit: Int = 50) {
+    public init(
+        undoLimit: Int = 50,
+        allowedSplitAxes: AraAllowedSplitAxes = .both
+    ) {
         self.tree = SplitTree()
         self.focusedPaneID = nil
         self.zoomedPaneID = nil
+        self.allowedSplitAxes = allowedSplitAxes
         self.history = UndoHistory(limit: undoLimit)
+    }
+
+    /// Updates the active split axis constraint and reorients existing splits if needed without recording undo.
+    public func setAllowedSplitAxes(_ newAxes: AraAllowedSplitAxes) {
+        if newAxes != allowedSplitAxes {
+            cancelTransientGestures()
+            allowedSplitAxes = newAxes
+        }
+        if let axis = newAxes.restrictedAxis {
+            let reoriented = tree.reoriented(to: axis)
+            if reoriented != tree {
+                cancelTransientGestures()
+                tree = reoriented
+            }
+        }
     }
 
     // MARK: - Derived State
@@ -85,6 +122,7 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
             )
         }
         set {
+            cancelTransientGestures()
             applySnapshot(newValue, recordUndo: true)
         }
     }
@@ -99,9 +137,11 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
         with newPane: Pane,
         ratio: CGFloat = 0.5
     ) -> Bool {
+        guard allowedSplitAxes.allows(direction) else { return false }
         let updated = tree.split(paneID: paneID, direction: direction, newPane: newPane, ratio: ratio)
         guard updated != tree else { return false }
 
+        cancelTransientGestures()
         recordCurrentSnapshot()
         tree = updated
         focusedPaneID = newPane.id
@@ -119,6 +159,7 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
         ratio: CGFloat = 0.5
     ) -> Bool {
         if tree.isEmpty {
+            cancelTransientGestures()
             recordCurrentSnapshot()
             tree = SplitTree(pane: newPane)
             focusedPaneID = newPane.id
@@ -160,10 +201,11 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
         let updated = tree.close(paneID: paneID)
         guard updated != tree else { return false }
 
+        cancelTransientGestures()
         recordCurrentSnapshot()
         tree = updated
 
-        if zoomedPaneID == paneID {
+        if zoomedPaneID == paneID || updated.leafCount <= 1 {
             zoomedPaneID = nil
         }
 
@@ -196,6 +238,7 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
     public func equalize() {
         let updated = tree.equalize()
         guard updated != tree else { return }
+        cancelTransientGestures()
         recordCurrentSnapshot()
         tree = updated
     }
@@ -205,6 +248,7 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
     public func swap(_ firstPaneID: Pane.ID, _ secondPaneID: Pane.ID) -> Bool {
         let updated = tree.swap(firstPaneID, secondPaneID)
         guard updated != tree else { return false }
+        cancelTransientGestures()
         recordCurrentSnapshot()
         tree = updated
         return true
@@ -217,8 +261,10 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
         to target: AraDropTarget<Pane.ID>,
         ratio: CGFloat = 0.5
     ) -> Bool {
+        guard allowedSplitAxes.allows(target) else { return false }
         let updated = tree.move(paneID: paneID, to: target, ratio: ratio)
         guard updated != tree else { return false }
+        cancelTransientGestures()
         recordCurrentSnapshot()
         tree = updated
         focusedPaneID = paneID
@@ -239,6 +285,10 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
     /// Focuses `paneID` if it exists in the workspace.
     public func focus(_ paneID: Pane.ID) {
         guard tree.contains(paneID: paneID) else { return }
+        if zoomedPaneID != nil && zoomedPaneID != paneID {
+            cancelTransientGestures()
+            zoomedPaneID = nil
+        }
         focusedPaneID = paneID
     }
 
@@ -268,8 +318,11 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
         let target = paneID ?? focusedPaneID
         guard let target, tree.contains(paneID: target) else { return }
         if zoomedPaneID == target {
+            cancelTransientGestures()
             zoomedPaneID = nil
         } else {
+            guard tree.leafCount > 1 else { return }
+            cancelTransientGestures()
             focusedPaneID = target
             zoomedPaneID = target
         }
@@ -277,6 +330,8 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
 
     /// Exits zoom mode if active.
     public func unzoom() {
+        guard zoomedPaneID != nil else { return }
+        cancelTransientGestures()
         zoomedPaneID = nil
     }
 
@@ -285,6 +340,10 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
     /// Begins an interactive drag on `splitID`, capturing a single pre-drag snapshot for undo coalescing.
     public func beginInteractiveResize(splitID: SplitID) {
         guard tree.ratio(for: splitID) != nil else { return }
+        if let activeDragSplitID, activeDragSplitID != splitID {
+            return
+        }
+        activePaneDrag = nil
         if activeDragSplitID == nil {
             preDragSnapshot = snapshot
         }
@@ -293,6 +352,7 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
 
     /// Updates the ratio of `splitID` during an interactive drag without pushing intermediate undo steps.
     public func updateInteractiveResize(splitID: SplitID, ratio: CGFloat) {
+        guard activeDragSplitID == nil || activeDragSplitID == splitID else { return }
         let updated = tree.setRatio(ratio, for: splitID)
         if updated != tree {
             tree = updated
@@ -301,19 +361,19 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
 
     /// Finalizes an interactive divider drag, recording exactly one undo step if the tree changed.
     public func endInteractiveResize(splitID: SplitID) {
+        guard activeDragSplitID == splitID else { return }
         if let startSnapshot = preDragSnapshot, startSnapshot.tree != tree {
             history.record(startSnapshot)
         }
         preDragSnapshot = nil
-        if activeDragSplitID == splitID {
-            activeDragSplitID = nil
-        }
+        activeDragSplitID = nil
     }
 
     /// Programmatically resets a split divider to `ratio` (e.g. on double-tap) as a single undoable step.
     public func resetSplitRatio(splitID: SplitID, to ratio: CGFloat = 0.5) {
         let updated = tree.setRatio(ratio, for: splitID)
         guard updated != tree else { return }
+        cancelTransientGestures()
         recordCurrentSnapshot()
         tree = updated
     }
@@ -324,9 +384,11 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
     /// No-op when fewer than 2 panes exist or while zoomed.
     @discardableResult
     public func beginPaneDrag(paneID: Pane.ID, at location: CGPoint) -> Bool {
-        guard !isZoomed, tree.leafCount >= 2, tree.contains(paneID: paneID) else {
+        guard activePaneDrag == nil, !isZoomed, tree.leafCount >= 2, tree.contains(paneID: paneID) else {
             return false
         }
+        activeDragSplitID = nil
+        preDragSnapshot = nil
         focusedPaneID = paneID
         activePaneDrag = AraPaneDragSession(
             draggedPaneID: paneID,
@@ -354,7 +416,8 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
             draggedPaneID: session.draggedPaneID,
             at: location,
             in: layout,
-            configuration: configuration
+            configuration: configuration,
+            allowedSplitAxes: allowedSplitAxes
         ) {
             session.hoveredTarget = resolved.target
             session.previewRect = resolved.previewRect
@@ -376,7 +439,11 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
         guard let target = session.hoveredTarget else {
             return false
         }
-        return move(paneID: session.draggedPaneID, to: target)
+        let ratio: CGFloat = switch target {
+        case .workspaceEdge: AraLayoutEngine.workspaceEdgeDockRatio
+        case .split, .swap: 0.5
+        }
+        return move(paneID: session.draggedPaneID, to: target, ratio: ratio)
     }
 
     /// Cancels the active pane drag without mutating the tree or undo history.
@@ -422,18 +489,40 @@ public final class AraWorkspaceController<Pane: Identifiable & Hashable & Sendab
     }
 
     private func applySnapshot(_ newSnapshot: WorkspaceSnapshot<Pane>, recordUndo: Bool) {
-        if recordUndo, newSnapshot != snapshot {
+        let effectiveTree = allowedSplitAxes.restrictedAxis.map { newSnapshot.tree.reoriented(to: $0) } ?? newSnapshot.tree
+        let normalized = Self.normalizedState(
+            tree: effectiveTree,
+            focusedPaneID: newSnapshot.focusedPaneID,
+            zoomedPaneID: newSnapshot.zoomedPaneID
+        )
+        let targetSnapshot = WorkspaceSnapshot(
+            tree: effectiveTree,
+            focusedPaneID: normalized.focusedPaneID,
+            zoomedPaneID: normalized.zoomedPaneID
+        )
+        if recordUndo, targetSnapshot != snapshot {
             recordCurrentSnapshot()
         }
-        tree = newSnapshot.tree
-        focusedPaneID = Self.validatedPaneID(newSnapshot.focusedPaneID, in: newSnapshot.tree) ?? newSnapshot.tree.leaves.first?.id
-        zoomedPaneID = Self.validatedPaneID(newSnapshot.zoomedPaneID, in: newSnapshot.tree)
+        tree = targetSnapshot.tree
+        focusedPaneID = targetSnapshot.focusedPaneID
+        zoomedPaneID = targetSnapshot.zoomedPaneID
     }
 
     private func cancelTransientGestures() {
         activeDragSplitID = nil
         preDragSnapshot = nil
         activePaneDrag = nil
+    }
+
+    private static func normalizedState(
+        tree: SplitTree<Pane>,
+        focusedPaneID: Pane.ID?,
+        zoomedPaneID: Pane.ID?
+    ) -> (focusedPaneID: Pane.ID?, zoomedPaneID: Pane.ID?) {
+        guard !tree.isEmpty else { return (nil, nil) }
+        let validZoom = tree.leafCount > 1 ? validatedPaneID(zoomedPaneID, in: tree) : nil
+        let validFocus = validZoom ?? validatedPaneID(focusedPaneID, in: tree) ?? tree.leaves.first?.id
+        return (validFocus, validZoom)
     }
 
     private static func validatedPaneID(_ paneID: Pane.ID?, in tree: SplitTree<Pane>) -> Pane.ID? {
