@@ -124,7 +124,13 @@ public enum AraLayoutEngine {
             return .empty
         }
 
-        let requiredMin = minimumSize(of: root, configuration: configuration)
+        let measured = measure(
+            node: root,
+            leafMin: configuration.minimumPaneSize,
+            leafAbs: absoluteLeafMinimum(for: configuration),
+            dividerThickness: configuration.dividerThickness
+        )
+        let requiredMin = measured.minSize
 
         // Zoom mode: zoomed pane takes the entire viewport and dividers are suppressed.
         if let zoomedPaneID, tree.contains(paneID: zoomedPaneID) {
@@ -154,7 +160,7 @@ public enum AraLayoutEngine {
         var orderedDividers: [DividerLayout] = []
 
         solve(
-            node: root,
+            node: measured,
             rect: CGRect(origin: .zero, size: canvasSize),
             configuration: configuration,
             leafFrames: &leafFrames,
@@ -519,8 +525,88 @@ public enum AraLayoutEngine {
 
     // MARK: - Private Recursive Layout Solver
 
-    private static func solve<Pane: Identifiable & Hashable & Sendable>(
+    private indirect enum MeasuredNode<Pane: Identifiable & Hashable & Sendable> where Pane.ID: Sendable {
+        case leaf(Pane, minSize: CGSize, absSize: CGSize)
+        case split(
+            id: SplitID,
+            axis: SplitAxis,
+            ratio: CGFloat,
+            first: MeasuredNode<Pane>,
+            second: MeasuredNode<Pane>,
+            minSize: CGSize,
+            absSize: CGSize
+        )
+
+        var minSize: CGSize {
+            switch self {
+            case .leaf(_, let minSize, _), .split(_, _, _, _, _, let minSize, _):
+                minSize
+            }
+        }
+
+        var absSize: CGSize {
+            switch self {
+            case .leaf(_, _, let absSize), .split(_, _, _, _, _, _, let absSize):
+                absSize
+            }
+        }
+    }
+
+    private static func absoluteLeafMinimum(for configuration: AraConfiguration) -> CGSize {
+        CGSize(
+            width: min(configuration.absoluteMinimumSpan, configuration.minimumPaneSize.width),
+            height: min(configuration.absoluteMinimumSpan, configuration.minimumPaneSize.height)
+        )
+    }
+
+    private static func combineMinimumSizes(
+        _ first: CGSize,
+        _ second: CGSize,
+        axis: SplitAxis,
+        dividerThickness: CGFloat
+    ) -> CGSize {
+        switch axis {
+        case .horizontal:
+            CGSize(
+                width: first.width + dividerThickness + second.width,
+                height: max(first.height, second.height)
+            )
+        case .vertical:
+            CGSize(
+                width: max(first.width, second.width),
+                height: first.height + dividerThickness + second.height
+            )
+        }
+    }
+
+    private static func measure<Pane: Identifiable & Hashable & Sendable>(
         node: SplitNode<Pane>,
+        leafMin: CGSize,
+        leafAbs: CGSize,
+        dividerThickness: CGFloat
+    ) -> MeasuredNode<Pane> where Pane.ID: Sendable {
+        switch node {
+        case .leaf(let pane):
+            return .leaf(pane, minSize: leafMin, absSize: leafAbs)
+        case .split(let id, let axis, let ratio, let first, let second):
+            let measuredFirst = measure(node: first, leafMin: leafMin, leafAbs: leafAbs, dividerThickness: dividerThickness)
+            let measuredSecond = measure(node: second, leafMin: leafMin, leafAbs: leafAbs, dividerThickness: dividerThickness)
+            let minSize = combineMinimumSizes(measuredFirst.minSize, measuredSecond.minSize, axis: axis, dividerThickness: dividerThickness)
+            let absSize = combineMinimumSizes(measuredFirst.absSize, measuredSecond.absSize, axis: axis, dividerThickness: dividerThickness)
+            return .split(
+                id: id,
+                axis: axis,
+                ratio: ratio,
+                first: measuredFirst,
+                second: measuredSecond,
+                minSize: minSize,
+                absSize: absSize
+            )
+        }
+    }
+
+    private static func solve<Pane: Identifiable & Hashable & Sendable>(
+        node: MeasuredNode<Pane>,
         rect: CGRect,
         configuration: AraConfiguration,
         leafFrames: inout [Pane.ID: CGRect],
@@ -528,22 +614,22 @@ public enum AraLayoutEngine {
         orderedDividers: inout [DividerLayout]
     ) where Pane.ID: Sendable {
         switch node {
-        case .leaf(let pane):
+        case .leaf(let pane, _, _):
             leafFrames[pane.id] = rect
 
-        case .split(let id, let axis, let storedRatio, let first, let second):
+        case .split(let id, let axis, let storedRatio, let first, let second, _, _):
             let thickness = configuration.dividerThickness
             let totalSpan = axis == .horizontal ? rect.width : rect.height
             let effectiveThickness = min(thickness, max(totalSpan, 0))
             let availableSpan = max(totalSpan - effectiveThickness, 0)
 
-            let firstMinSize = minimumSize(of: first, configuration: configuration)
-            let secondMinSize = minimumSize(of: second, configuration: configuration)
+            let firstMinSize = first.minSize
+            let secondMinSize = second.minSize
             let firstMinSpan = axis == .horizontal ? firstMinSize.width : firstMinSize.height
             let secondMinSpan = axis == .horizontal ? secondMinSize.width : secondMinSize.height
 
-            let firstAbsSize = absoluteMinimumSize(of: first, configuration: configuration)
-            let secondAbsSize = absoluteMinimumSize(of: second, configuration: configuration)
+            let firstAbsSize = first.absSize
+            let secondAbsSize = second.absSize
             let firstAbsSpan = axis == .horizontal ? firstAbsSize.width : firstAbsSize.height
             let secondAbsSpan = axis == .horizontal ? secondAbsSize.width : secondAbsSize.height
 

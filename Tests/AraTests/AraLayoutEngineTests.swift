@@ -556,4 +556,32 @@ struct AraLayoutEngineTests {
         )
         #expect(trailingOnB?.target == .split(targetPaneID: "B", direction: .trailing))
     }
+
+    @Test("Configuration clamps dividerHitSlop against clamped dividerThickness")
+    func configurationClampsDividerHitSlopAgainstClampedThickness() {
+        let zeroConfig = AraConfiguration(dividerThickness: 0, dividerHitSlop: 0)
+        #expect(zeroConfig.dividerThickness == 1)
+        #expect(zeroConfig.dividerHitSlop == 1)
+
+        let negativeConfig = AraConfiguration(dividerThickness: -4, dividerHitSlop: -2)
+        #expect(negativeConfig.dividerThickness == 1)
+        #expect(negativeConfig.dividerHitSlop == 1)
+    }
+
+    @Test("Layout handles deep skewed split chains without overflow")
+    func layoutHandlesDeepSkewedSplitChain() {
+        var tree = SplitTree(pane: LayoutPane("0"))
+        for i in 1..<120 {
+            let direction: SplitDirection = i.isMultiple(of: 2) ? .trailing : .bottom
+            tree = tree.split(paneID: "\(i - 1)", direction: direction, newPane: LayoutPane("\(i)"))
+        }
+        let layout = AraLayoutEngine.layout(tree: tree, in: CGSize(width: 1200, height: 600))
+        #expect(layout.leafFrames.count == 120)
+        #expect(layout.orderedDividers.count == 119)
+        for (_, frame) in layout.leafFrames {
+            #expect(frame.width.isFinite && frame.height.isFinite)
+            #expect(frame.minX >= -0.001 && frame.maxX <= 1200.001)
+            #expect(frame.minY >= -0.001 && frame.maxY <= 600.001)
+        }
+    }
 }

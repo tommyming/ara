@@ -147,7 +147,8 @@ extension SplitNode: Codable where Pane: Codable {
         case .split:
             let id = try container.decode(SplitID.self, forKey: .id)
             let axis = try container.decode(SplitAxis.self, forKey: .axis)
-            let ratio = try container.decode(CGFloat.self, forKey: .ratio)
+            let rawRatio = try container.decode(CGFloat.self, forKey: .ratio)
+            let ratio = SplitTree<Pane>.clampModelRatio(rawRatio)
             let first = try container.decode(SplitNode<Pane>.self, forKey: .first)
             let second = try container.decode(SplitNode<Pane>.self, forKey: .second)
             self = .split(id: id, axis: axis, ratio: ratio, first: first, second: second)

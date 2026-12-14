@@ -190,4 +190,70 @@ struct SplitTreeTests {
             Issue.record("Expected nested horizontal splits")
         }
     }
+
+    @Test("Splitting and moving reject duplicate SplitIDs")
+    func rejectsDuplicateSplitIDsOnSplitAndMove() {
+        let s1 = SplitID()
+        let s2 = SplitID()
+        let twoTree = SplitTree(pane: TestPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: TestPane("B"), splitID: s1)
+
+        #expect(twoTree.split(paneID: "B", direction: .bottom, newPane: TestPane("C"), splitID: s1) == twoTree)
+
+        let threeTree = twoTree
+            .split(paneID: "B", direction: .bottom, newPane: TestPane("C"), splitID: s2)
+
+        #expect(threeTree.move(paneID: "A", to: .split(targetPaneID: "C", direction: .bottom), splitID: s2) == threeTree)
+        #expect(threeTree.move(paneID: "A", to: .workspaceEdge(direction: .top), splitID: s2) == threeTree)
+    }
+
+    @Test("Codable decoding clamps ratios and rejects duplicate pane or split IDs")
+    func codableValidatesRatiosAndRejectsDuplicateIDs() throws {
+        let splitID = SplitID(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)
+
+        let lowRatioJSON = """
+        {"root":{"type":"split","id":{"rawValue":"00000000-0000-0000-0000-000000000001"},"axis":"horizontal","ratio":-5.0,"first":{"type":"leaf","pane":{"id":"A","title":"A"}},"second":{"type":"leaf","pane":{"id":"B","title":"B"}}}}
+        """
+        let decodedLow = try JSONDecoder().decode(SplitTree<TestPane>.self, from: Data(lowRatioJSON.utf8))
+        #expect(decodedLow.ratio(for: splitID) == SplitTree<TestPane>.modelRatioRange.lowerBound)
+
+        let highRatioJSON = """
+        {"root":{"type":"split","id":{"rawValue":"00000000-0000-0000-0000-000000000001"},"axis":"horizontal","ratio":5.0,"first":{"type":"leaf","pane":{"id":"A","title":"A"}},"second":{"type":"leaf","pane":{"id":"B","title":"B"}}}}
+        """
+        let decodedHigh = try JSONDecoder().decode(SplitTree<TestPane>.self, from: Data(highRatioJSON.utf8))
+        #expect(decodedHigh.ratio(for: splitID) == SplitTree<TestPane>.modelRatioRange.upperBound)
+
+        let dupPaneJSON = """
+        {"root":{"type":"split","id":{"rawValue":"00000000-0000-0000-0000-000000000001"},"axis":"horizontal","ratio":0.5,"first":{"type":"leaf","pane":{"id":"DUP","title":"One"}},"second":{"type":"leaf","pane":{"id":"DUP","title":"Two"}}}}
+        """
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(SplitTree<TestPane>.self, from: Data(dupPaneJSON.utf8))
+        }
+
+        let dupSplitJSON = """
+        {"root":{"type":"split","id":{"rawValue":"00000000-0000-0000-0000-000000000001"},"axis":"horizontal","ratio":0.5,"first":{"type":"leaf","pane":{"id":"A","title":"A"}},"second":{"type":"split","id":{"rawValue":"00000000-0000-0000-0000-000000000001"},"axis":"vertical","ratio":0.5,"first":{"type":"leaf","pane":{"id":"B","title":"B"}},"second":{"type":"leaf","pane":{"id":"C","title":"C"}}}}}
+        """
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(SplitTree<TestPane>.self, from: Data(dupSplitJSON.utf8))
+        }
+    }
+
+    @Test("Move allocates ratio consistently to the moved pane across split and workspaceEdge")
+    func moveAllocatesRatioConsistentlyToMovedPane() {
+        let s1 = SplitID()
+        let tree = SplitTree(pane: TestPane("A"))
+            .split(paneID: "A", direction: .trailing, newPane: TestPane("B"))
+
+        let movedTrailing = tree.move(paneID: "A", to: .split(targetPaneID: "B", direction: .trailing), ratio: 0.3, splitID: s1)
+        #expect(abs((movedTrailing.ratio(for: s1) ?? 0) - 0.7) < 0.0001)
+
+        let movedLeading = tree.move(paneID: "A", to: .split(targetPaneID: "B", direction: .leading), ratio: 0.3, splitID: s1)
+        #expect(abs((movedLeading.ratio(for: s1) ?? 0) - 0.3) < 0.0001)
+
+        let movedBottom = tree.move(paneID: "A", to: .split(targetPaneID: "B", direction: .bottom), ratio: 0.3, splitID: s1)
+        #expect(abs((movedBottom.ratio(for: s1) ?? 0) - 0.7) < 0.0001)
+
+        let movedTop = tree.move(paneID: "A", to: .split(targetPaneID: "B", direction: .top), ratio: 0.3, splitID: s1)
+        #expect(abs((movedTop.ratio(for: s1) ?? 0) - 0.3) < 0.0001)
+    }
 }

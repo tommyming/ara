@@ -235,6 +235,11 @@ public struct AraDefaultPaneChrome<Pane: Identifiable & Hashable & Sendable>: Vi
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .araPaneDragHandle(context)
+            .onTapGesture {
+                if !context.isFocused {
+                    context.focus()
+                }
+            }
 
             // Compact pane action buttons
             HStack(spacing: 2) {

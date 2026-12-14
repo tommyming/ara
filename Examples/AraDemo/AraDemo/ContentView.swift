@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var splitAxisPolicy: AraSplitAxisPolicy = .phoneOrientationAdaptive
     @State private var dragActivation: AraPaneDragActivation = .immediateOnHandle
     @State private var statusBanner: String?
+    @State private var bannerDismissTask: Task<Void, Never>?
 
     init() {
         let terminal = DemoPane(title: "Shell 1", kind: .terminal)
@@ -148,23 +149,33 @@ struct ContentView: View {
             return
         }
         do {
-            withAnimation(configuration.resizeAnimation) {
-                try? controller.restoreSnapshot(from: data)
+            try withAnimation(configuration.resizeAnimation) {
+                try controller.restoreSnapshot(from: data)
             }
+            nextPaneIndex = nextAvailablePaneIndex(for: controller.orderedLeaves)
             showBanner("Restored saved layout")
+        } catch {
+            showBanner("Restore failed: \(error.localizedDescription)")
         }
     }
 
+    private func nextAvailablePaneIndex(for leaves: [DemoPane]) -> Int {
+        let maxParsedIndex = leaves.compactMap { pane in
+            pane.title.split(separator: " ").last.flatMap { Int($0) }
+        }.max() ?? 0
+        return max(leaves.count, maxParsedIndex) + 1
+    }
+
     private func showBanner(_ text: String) {
+        bannerDismissTask?.cancel()
         withAnimation(.easeOut(duration: 0.2)) {
             statusBanner = text
         }
-        Task {
+        bannerDismissTask = Task {
             try? await Task.sleep(for: .seconds(2))
-            if statusBanner == text {
-                withAnimation(.easeIn(duration: 0.2)) {
-                    statusBanner = nil
-                }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.2)) {
+                statusBanner = nil
             }
         }
     }

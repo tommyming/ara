@@ -100,8 +100,9 @@ public struct AraConfiguration: Equatable, Sendable {
         resizeAnimation: Animation? = .spring(response: 0.26, dampingFraction: 0.86),
         splitAxisPolicy: AraSplitAxisPolicy = .phoneOrientationAdaptive
     ) {
-        self.dividerThickness = max(1, dividerThickness)
-        self.dividerHitSlop = max(dividerThickness, dividerHitSlop)
+        let clampedThickness = max(1, dividerThickness)
+        self.dividerThickness = clampedThickness
+        self.dividerHitSlop = max(clampedThickness, dividerHitSlop)
         self.snapRatios = snapRatios
         self.snapThreshold = max(0, snapThreshold)
         self.minimumPaneSize = CGSize(

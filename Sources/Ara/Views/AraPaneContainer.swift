@@ -22,6 +22,13 @@ internal struct AraPaneContainer<
 
             content(pane, context)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        if !context.isFocused {
+                            context.focus()
+                        }
+                    }
+                )
         }
         .clipped()
         .overlay {
@@ -49,12 +56,5 @@ internal struct AraPaneContainer<
             }
         }
         .opacity(context.isBeingDragged ? 0.45 : 1.0)
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                if !context.isFocused {
-                    context.focus()
-                }
-            }
-        )
     }
 }

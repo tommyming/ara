@@ -74,7 +74,9 @@ public struct SplitTree<Pane: Identifiable & Hashable & Sendable>: Equatable, Se
         splitID: SplitID = SplitID()
     ) -> SplitTree<Pane> {
         guard let root else { return self }
-        guard !contains(paneID: newPane.id), contains(paneID: paneID) else { return self }
+        guard !contains(paneID: newPane.id), contains(paneID: paneID), !splitIDs.contains(splitID) else {
+            return self
+        }
 
         let clampedRatio = Self.clampModelRatio(ratio)
         let updatedRoot = Self.splitting(
@@ -132,7 +134,7 @@ public struct SplitTree<Pane: Identifiable & Hashable & Sendable>: Equatable, Se
     /// - Parameters:
     ///   - paneID: Pane to move.
     ///   - target: Destination drop target (`.swap`, `.split`, or `.workspaceEdge`).
-    ///   - ratio: Split ratio used when creating a new split (defaults to `0.5`).
+    ///   - ratio: Fraction of the new split allocated to the moved pane (defaults to `0.5`).
     ///   - splitID: Split identifier for any newly created split node.
     public func move(
         paneID: Pane.ID,
@@ -151,18 +153,25 @@ public struct SplitTree<Pane: Identifiable & Hashable & Sendable>: Equatable, Se
                 return self
             }
             let withoutSource = close(paneID: paneID)
+            guard !withoutSource.splitIDs.contains(splitID) else {
+                return self
+            }
+            let clamped = Self.clampModelRatio(ratio)
+            let splitRatio = direction.insertsFirst ? clamped : Self.clampModelRatio(1 - clamped)
             return withoutSource.split(
                 paneID: targetPaneID,
                 direction: direction,
                 newPane: sourcePane,
-                ratio: ratio,
+                ratio: splitRatio,
                 splitID: splitID
             )
 
         case .workspaceEdge(let direction):
             guard leafCount >= 2 else { return self }
             let withoutSource = close(paneID: paneID)
-            guard let remainingRoot = withoutSource.root else { return self }
+            guard let remainingRoot = withoutSource.root, !withoutSource.splitIDs.contains(splitID) else {
+                return self
+            }
 
             let clamped = Self.clampModelRatio(ratio)
             let newNode: SplitNode<Pane>
@@ -201,7 +210,7 @@ public struct SplitTree<Pane: Identifiable & Hashable & Sendable>: Equatable, Se
 
     // MARK: - Recursive Tree Helpers
 
-    private static func clampModelRatio(_ ratio: CGFloat) -> CGFloat {
+    internal static func clampModelRatio(_ ratio: CGFloat) -> CGFloat {
         guard ratio.isFinite else { return 0.5 }
         return min(max(ratio, modelRatioRange.lowerBound), modelRatioRange.upperBound)
     }
@@ -391,4 +400,37 @@ public struct SplitTree<Pane: Identifiable & Hashable & Sendable>: Equatable, Se
     }
 }
 
-extension SplitTree: Codable where Pane: Codable {}
+extension SplitTree: Codable where Pane: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case root
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedRoot = try container.decodeIfPresent(SplitNode<Pane>.self, forKey: .root)
+        if let decodedRoot {
+            let leaves = decodedRoot.leaves
+            guard Set(leaves.map(\.id)).count == leaves.count else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .root,
+                    in: container,
+                    debugDescription: "SplitTree contains duplicate pane identifiers."
+                )
+            }
+            let splitIDs = decodedRoot.splitIDs
+            guard Set(splitIDs).count == splitIDs.count else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .root,
+                    in: container,
+                    debugDescription: "SplitTree contains duplicate split identifiers."
+                )
+            }
+        }
+        self.root = decodedRoot
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(root, forKey: .root)
+    }
+}
